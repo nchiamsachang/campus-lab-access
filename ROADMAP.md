@@ -30,31 +30,40 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
   Chain: trusted issuers, revocations, lab policy, audit hashes. No personal
   details on-chain. Private keys never in source control or logs.
 - 2026-10-28: Backend code lives in `backend/`. GET /health has no database dependency.
+- 2026-11-16: Admins and issuers sign in to the software with a username and
+  password, like the campus portal. Wallet signatures are only for opening doors.
+  Passwords are stored hashed with an established library, never in plain text.
+  Open for step 7: where issuer signing keys live, since issuers no longer sign
+  in with a wallet.
 
 ## Steps
 - [x] 1. Backend skeleton in `backend/` with GET /health and one test.
   Verify: the test passes, and the running server answers /health with 200.
-- [ ] 2. Decide how admins and issuers authenticate (open question).
+- [x] 2. Decide how admins and issuers authenticate.
   Verify: decision recorded here before any admin endpoint is built.
-- [ ] 3. PostgreSQL setup and tables for challenges and access attempts.
+- [ ] 3. PostgreSQL setup and tables for staff accounts, challenges and access attempts.
   Verify: tables are created by a repeatable command, and tests pass against a local database.
-- [ ] 4. Challenge endpoint: issue a one-time challenge, expire it after 30 seconds, consume it once.
+- [ ] 4. Staff login: username and password for admins and issuers, hashed
+  passwords, and a session that protects admin and issuer endpoints.
+  Verify: tests for correct login, wrong password, unknown user, and a protected
+  endpoint refusing a request with no session.
+- [ ] 5. Challenge endpoint: issue a one-time challenge, expire it after 30 seconds, consume it once.
   Verify: tests for expiry, reuse and simultaneous use.
-- [ ] 5. Hardhat project and contracts for the issuer registry (with each issuer's
+- [ ] 6. Hardhat project and contracts for the issuer registry (with each issuer's
   allowed credential type), revocations, lab policy and audit hashes.
   Verify: Hardhat tests pass on the local chain.
-- [ ] 6. Credential issuance: EIP-712 types, issuer signing, delivery to the wallet.
+- [ ] 7. Credential issuance: EIP-712 types, issuer signing, delivery to the wallet.
   Verify: tests for valid signatures and for an issuer signing the wrong type.
-- [ ] 7. Access check endpoint: challenge signature, issuer authority, credential
+- [ ] 8. Access check endpoint: challenge signature, issuer authority, credential
   signatures, ownership, expiry, revocation, correct lab and allowed hours. Log
   every attempt to PostgreSQL and its audit hash to the chain.
   Verify: allow and deny tests for every check, plus forgery, replay,
   unavailable chain or database, and log tampering.
-- [ ] 8. Revocation flow for issuers.
+- [ ] 9. Revocation flow for issuers.
   Verify: a revoked credential is denied on the next attempt.
-- [ ] 9. React screens: student wallet, door station, issuer and admin portal.
+- [ ] 10. React screens: student wallet, door station, issuer and admin portal.
   Verify: each screen works against the local backend.
-- [ ] 10. First demo end to end.
+- [ ] 11. First demo end to end.
   Verify: issue three, allow, revoke one, deny, with matching database rows and audit hashes.
 
 ## Later
@@ -62,3 +71,4 @@ Ideas that came up mid-build. Not started until moved into Steps.
 
 ## Done
 - 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.
+- 2026-11-16: Step 2. Admins and issuers use username and password; wallets only open doors. Staff login added as step 4.

@@ -53,4 +53,4 @@ Security checks are planned, not yet verified. The local blockchain is a develop
 
 ## Next step
 
-Roadmap step 2: decide how admins and issuers authenticate.
+Roadmap step 3: set up PostgreSQL. Admins and issuers will sign in with a username and password; wallet signatures are only for opening doors.
