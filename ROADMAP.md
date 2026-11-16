@@ -32,7 +32,7 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
 - 2026-10-28: Backend code lives in `backend/`. GET /health has no database dependency.
 
 ## Steps
-- [ ] 1. Backend skeleton in `backend/` with GET /health and one test.
+- [x] 1. Backend skeleton in `backend/` with GET /health and one test.
   Verify: the test passes, and the running server answers /health with 200.
 - [ ] 2. Decide how admins and issuers authenticate (open question).
   Verify: decision recorded here before any admin endpoint is built.
@@ -61,3 +61,4 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
 Ideas that came up mid-build. Not started until moved into Steps.
 
 ## Done
+- 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.

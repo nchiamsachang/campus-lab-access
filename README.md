@@ -6,7 +6,20 @@ Students need valid enrollment, safety training, and lab permission credentials 
 
 ## Status
 
-Planning stage. No application code has been implemented yet.
+Backend skeleton only: a FastAPI app in `backend/` with `GET /health` and one test. `/health` only confirms the app is running. Nothing else is implemented yet.
+
+## Run the backend
+
+Windows, Python 3.13, from `backend/`:
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Then open `http://127.0.0.1:8000/health`, which returns `{"status": "ok"}`. Stop the server with Ctrl+C.
 
 ## Planned stack
 
@@ -40,4 +53,4 @@ Security checks are planned, not yet verified. The local blockchain is a develop
 
 ## Next step
 
-Set up the shared repository and a minimal FastAPI backend with a working `/health` endpoint.
+Roadmap step 2: decide how admins and issuers authenticate.
