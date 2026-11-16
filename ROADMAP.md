@@ -41,7 +41,7 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
   Verify: the test passes, and the running server answers /health with 200.
 - [x] 2. Decide how admins and issuers authenticate.
   Verify: decision recorded here before any admin endpoint is built.
-- [ ] 3. PostgreSQL setup and tables for staff accounts, challenges and access attempts.
+- [x] 3. PostgreSQL setup and tables for staff accounts, challenges and access attempts.
   Verify: tables are created by a repeatable command, and tests pass against a local database.
 - [ ] 4. Staff login: username and password for admins and issuers, hashed
   passwords, and a session that protects admin and issuer endpoints.
@@ -72,3 +72,4 @@ Ideas that came up mid-build. Not started until moved into Steps.
 ## Done
 - 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.
 - 2026-11-16: Step 2. Admins and issuers use username and password; wallets only open doors. Staff login added as step 4.
+- 2026-11-16: Step 3. PostgreSQL 17 with Alembic migration 0001 for staff_accounts, challenges and access_attempts; 20 tests pass against the local test database.
