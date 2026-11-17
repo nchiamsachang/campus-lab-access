@@ -43,7 +43,7 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
   Verify: decision recorded here before any admin endpoint is built.
 - [x] 3. PostgreSQL setup and tables for staff accounts, challenges and access attempts.
   Verify: tables are created by a repeatable command, and tests pass against a local database.
-- [ ] 4. Staff login: username and password for admins and issuers, hashed
+- [x] 4. Staff login: username and password for admins and issuers, hashed
   passwords, and a session that protects admin and issuer endpoints.
   Verify: tests for correct login, wrong password, unknown user, and a protected
   endpoint refusing a request with no session.
@@ -68,8 +68,11 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
 
 ## Later
 Ideas that came up mid-build. Not started until moved into Steps.
+- Limit repeated failed logins per username.
+- Set the Secure flag on the session cookie if the demo is ever served over HTTPS.
 
 ## Done
 - 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.
 - 2026-11-16: Step 2. Admins and issuers use username and password; wallets only open doors. Staff login added as step 4.
 - 2026-11-16: Step 3. PostgreSQL 17 with Alembic migration 0001 for staff_accounts, challenges and access_attempts; 20 tests pass against the local test database.
+- 2026-11-17: Step 4. Staff login with argon2 password hashes and 8-hour sessions stored as token hashes in staff_sessions (migration 0002). Login, logout, /auth/me and admin-only /admin/staff; database errors deny with 503. 38 tests pass, plus a live login check against the running server.

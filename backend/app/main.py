@@ -1,6 +1,17 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.auth import router as auth_router
 
 app = FastAPI(title="Campus Lab Access")
+app.include_router(auth_router)
+
+
+@app.exception_handler(SQLAlchemyError)
+def database_unavailable(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+    # fail closed: a database error never lets a request through
+    return JSONResponse(status_code=503, content={"detail": "database unavailable"})
 
 
 @app.get("/health")

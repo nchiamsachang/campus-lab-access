@@ -3,7 +3,7 @@ from alembic import command
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
-TABLES = {"staff_accounts", "challenges", "access_attempts"}
+TABLES = {"staff_accounts", "staff_sessions", "challenges", "access_attempts"}
 WALLET = "0x" + "ab" * 20
 
 

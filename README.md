@@ -7,10 +7,11 @@ Students need valid enrollment, safety training, and lab permission credentials 
 ## Status
 
 - FastAPI app in `backend/` with `GET /health`, which only confirms the app is running.
-- PostgreSQL tables for staff accounts, door challenges and access attempts, created with Alembic migrations.
-- Tests for the health check and for the table rules (allowed values, 30-second challenge lifetime, unique usernames and nonces).
+- PostgreSQL tables for staff accounts, login sessions, door challenges and access attempts, created with Alembic migrations.
+- Staff login for admins and issuers: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, and the admin-only `GET /admin/staff`. Passwords are stored as argon2 hashes and the session cookie is HttpOnly.
+- Tests for the health check, the table rules, and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
 
-No login, credentials, door checks or blockchain code yet.
+No credentials, door checks or blockchain code yet.
 
 ## Run the backend
 
@@ -26,6 +27,13 @@ py -3.13 -m venv .venv
 ```
 
 `create_db.py` asks for your PostgreSQL `postgres` password, creates a `campus_lab` user with the `campus_lab` and `campus_lab_test` databases, and writes the connection settings to `backend/.env` (never committed). Then open `http://127.0.0.1:8000/health`, which returns `{"status": "ok"}`. Stop the server with Ctrl+C.
+
+To add a staff account (asks for a password of at least 12 characters):
+
+```powershell
+.venv\Scripts\python.exe scripts\create_staff.py admin_ada --role admin
+.venv\Scripts\python.exe scripts\create_staff.py safety_sam --role issuer --issuer-type safety_training
+```
 
 ## Planned stack
 
@@ -59,4 +67,4 @@ Security checks are planned, not yet verified. The local blockchain is a develop
 
 ## Next step
 
-Roadmap step 4: staff login. Admins and issuers sign in with a username and password; wallet signatures are only for opening doors.
+Roadmap step 5: the door challenge endpoint. Each challenge expires after 30 seconds and can be used only once, even under simultaneous requests.
