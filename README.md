@@ -9,7 +9,8 @@ Students need valid enrollment, safety training, and lab permission credentials 
 - FastAPI app in `backend/` with `GET /health`, which only confirms the app is running.
 - PostgreSQL tables for staff accounts, login sessions, door challenges and access attempts, created with Alembic migrations.
 - Staff login for admins and issuers: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, and the admin-only `GET /admin/staff`. Passwords are stored as argon2 hashes and the session cookie is HttpOnly.
-- Tests for the health check, the table rules, and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
+- Door challenges: `POST /challenges` gives a door station a one-time random nonce for its lab. It expires after 30 seconds and can be used once, even when several requests arrive at the same moment.
+- Tests for the health check, the table rules, challenges (expiry, reuse, wrong lab, simultaneous use), and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
 
 No credentials, door checks or blockchain code yet.
 
@@ -67,4 +68,4 @@ Security checks are planned, not yet verified. The local blockchain is a develop
 
 ## Next step
 
-Roadmap step 5: the door challenge endpoint. Each challenge expires after 30 seconds and can be used only once, even under simultaneous requests.
+Roadmap step 6: a Hardhat project with contracts for the issuer registry, revocations, lab policy and audit hashes.

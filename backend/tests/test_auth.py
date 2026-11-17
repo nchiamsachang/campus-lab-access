@@ -2,13 +2,9 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 
 from app.auth import SESSION_COOKIE, token_hash
-from app.db import get_db
-from app.main import app
 from app.models import StaffAccount, StaffSession
 from app.passwords import hash_password, verify_password
 
@@ -155,23 +151,6 @@ def test_admin_endpoint_refuses_issuer(client, staff):
 
 def test_admin_endpoint_refuses_no_session(client, staff):
     assert client.get("/admin/staff").status_code == 401
-
-
-class BrokenSession:
-    """stands in for a database that cannot be reached"""
-
-    def _fail(self, *args, **kwargs):
-        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
-
-    scalar = scalars = execute = commit = _fail
-
-
-@pytest.fixture
-def broken_db_client():
-    app.dependency_overrides[get_db] = lambda: BrokenSession()
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
 
 
 def test_login_fails_closed_when_database_is_down(broken_db_client):

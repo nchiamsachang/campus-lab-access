@@ -6,6 +6,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -63,6 +64,23 @@ def db_session(conn):
 @pytest.fixture
 def client(db_session):
     app.dependency_overrides[get_db] = lambda: db_session
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+class BrokenSession:
+    """stands in for a database that cannot be reached"""
+
+    def _fail(self, *args, **kwargs):
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    scalar = scalars = execute = commit = _fail
+
+
+@pytest.fixture
+def broken_db_client():
+    app.dependency_overrides[get_db] = lambda: BrokenSession()
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

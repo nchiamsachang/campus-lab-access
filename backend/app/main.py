@@ -3,9 +3,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth import router as auth_router
+from app.challenges import router as challenges_router
 
 app = FastAPI(title="Campus Lab Access")
 app.include_router(auth_router)
+app.include_router(challenges_router)
 
 
 @app.exception_handler(SQLAlchemyError)
