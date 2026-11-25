@@ -3,6 +3,13 @@
 .env.*
 !.env.example
 
+# encrypted ethereum keystores for issuers and the recorder
+keys/
+keystores/
+*.keystore
+*.keystore.json
+UTC--*
+
 # Python
 .venv/
 __pycache__/
