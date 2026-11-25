@@ -1,0 +1,6 @@
+# hardhat build output and local deploy results
+artifacts/
+cache/
+types/
+coverage/
+deployments/

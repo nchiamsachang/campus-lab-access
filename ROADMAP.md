@@ -1,21 +1,26 @@
 # Roadmap: Campus Lab Access
 
 ## Goal
-A local demo of campus lab access. A student wallet holds three EIP-712 signed
-credentials: enrollment (department), safety training (safety office) and lab
-permission (faculty sponsor). At the door station the student signs a one-time
-challenge. The FastAPI backend checks everything and allows or denies entry.
+A local demo of campus lab access on one laptop. Each fictional student has a
+wallet holding three EIP-712 signed credentials: enrollment (department), safety
+training (safety office) and lab permission (faculty sponsor). The presenter picks
+a student and presses "Simulate BearCard Tap". The student's simulated wallet signs
+a one-time challenge, and the FastAPI backend checks the credentials, lab hours and
+on-chain revocations, then the simulated door shows Unlocked or Access denied.
 PostgreSQL stores detailed access attempts. A local Hardhat chain stores trusted
-issuers, revocations, lab policy and audit hashes.
+issuers, revocations, lab policy and audit hashes. An activity log shows each
+attempt and whether its audit hash is confirmed on-chain.
 
-First demo: issue all three credentials, allow entry, revoke one, deny the next attempt.
+Main demo: grant entry with valid credentials, revoke the safety training
+credential on-chain, wait for confirmation, then deny the next simulated tap.
 
 ## Out of scope
-- Real door hardware and campus system integrations.
+- Card readers, NFC, QR scanning, phones and physical locks. The demo needs only one laptop.
+- Real BearCard numbers and any UCA system integration. Future work, see Later.
 - Real people or personal data. Fictional users only.
 - Hosting or deployment. Local development only.
 - Public testnets or mainnet.
-- API keys, passwords or JWT login replacing the wallet challenge for students.
+- API keys, passwords, JWT login or a bare test ID replacing the wallet challenge for students.
 
 ## Decisions
 - 2026-10-28: Stack is React, Python 3.13 with FastAPI, PostgreSQL, Solidity with
@@ -33,8 +38,60 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
 - 2026-11-16: Admins and issuers sign in to the software with a username and
   password, like the campus portal. Wallet signatures are only for opening doors.
   Passwords are stored hashed with an established library, never in plain text.
-  Open for step 7: where issuer signing keys live, since issuers no longer sign
-  in with a wallet.
+  Where issuer signing keys live was left open here and is settled on 2026-11-18.
+- 2026-11-18: Demo setup. One laptop, no card reader, phone, physical lock or UCA
+  system. A selector picks a fictional student, and "Simulate BearCard Tap" submits
+  that student's fictional test ID with the lab ID. Reader hardware and QR scanning
+  are no longer milestones.
+- 2026-11-18: Security boundary. Selecting a test ID only simulates identity input.
+  It does not prove a real card tap or wallet ownership, so the backend never grants
+  entry on a test ID alone. Entry still requires a valid signature over a fresh
+  one-time challenge from the wallet named in all three credentials, and the test ID
+  in the enrollment credential must match the tapped ID.
+- 2026-11-18: Effect on the wallet challenge. The 2026-10-28 decision assumed the
+  student signs on their own device. In the demo a simulated wallet on the same
+  laptop holds fictional test keys and signs for the selected student. The
+  challenge-response check is kept in full on the backend, but the demo shows that
+  the backend verifies possession of the right key, not that a separate person or
+  device was at the door. A real phone wallet stays under Later.
+- 2026-11-18: Simulated wallet signs in the browser; the backend only verifies.
+  Test keys are generated in the browser and held in memory for the demo session
+  only, never in localStorage, sessionStorage, source code, logs or API requests.
+  Reloading or resetting the wallet creates a new address, so credentials must be
+  issued again for that address.
+- 2026-11-18: Issuers sign with a separate local issuer tool, using a distinct
+  generated test key for the department, safety office and faculty sponsor. Issuer
+  keys never enter the frontend or the access-verification service. Revocations are
+  sent with the same tool, so the portal shows status but holds no keys.
+- 2026-11-18: Issuer key storage (built in step 7). One encrypted Ethereum keystore
+  file per issuer, each with its own password, entered at a hidden prompt. Key files
+  are untracked and readable only by the current Windows user. Passwords are never
+  stored beside the files or passed as command-line arguments.
+- 2026-11-18: What the one-laptop demo shows: signature verification and separate
+  issuer roles. It does not show independent devices or organizations.
+- 2026-11-18: Recorder account (built in step 8). The backend writes audit hashes
+  with its own key in a separate encrypted keystore, unlocked at an interactive
+  prompt when the backend starts for the local demo. The decrypted key stays in
+  process memory only. On-chain it can only append audit hashes.
+- 2026-11-18: Two-admin approval, recorded here because this roadmap was missing
+  it. Changes to admins, issuers, the recorder or lab hours take effect only after
+  two different admins approve the same change within 24 hours. Removing a role's
+  lab hours only tightens access and needs one admin.
+- 2026-11-18: All three credential types are always required. No lab setting can
+  lower that. Deployment needs an issuer for each type, every admin, issuer and
+  recorder address must be different, and the last issuer of a type cannot be removed.
+- 2026-11-18: Revocations are scoped to the issuer address that sent them. A check
+  asks whether a credential was revoked by its own issuer, so another issuer
+  submitting the same hash changes nothing. The credential type comes from the
+  issuer registry, never from a label the caller supplies.
+- 2026-11-18: Role-based lab hours. Each lab has hours per access role, in
+  America/Chicago local time (Conway, Arkansas). Days run Monday to Sunday; the
+  opening minute is inclusive and the closing minute exclusive, within one day (no
+  overnight windows). The contract does not read a clock for hours: it only checks
+  the weekday and minute it is given. The backend derives that from its own clock
+  with a time-zone-aware conversion to America/Chicago, never from browser-supplied
+  time or a fixed UTC offset. A missing or removed schedule denies. The student's role comes
+  from the lab permission credential (step 7).
 
 ## Steps
 - [x] 1. Backend skeleton in `backend/` with GET /health and one test.
@@ -49,28 +106,72 @@ First demo: issue all three credentials, allow entry, revoke one, deny the next 
   endpoint refusing a request with no session.
 - [x] 5. Challenge endpoint: issue a one-time challenge, expire it after 30 seconds, consume it once.
   Verify: tests for expiry, reuse and simultaneous use.
-- [ ] 6. Hardhat project and contracts for the issuer registry (with each issuer's
-  allowed credential type), revocations, lab policy and audit hashes.
-  Verify: Hardhat tests pass on the local chain.
-- [ ] 7. Credential issuance: EIP-712 types, issuer signing, delivery to the wallet.
-  Verify: tests for valid signatures and for an issuer signing the wrong type.
-- [ ] 8. Access check endpoint: challenge signature, issuer authority, credential
-  signatures, ownership, expiry, revocation, correct lab and allowed hours. Log
-  every attempt to PostgreSQL and its audit hash to the chain.
-  Verify: allow and deny tests for every check, plus forgery, replay,
-  unavailable chain or database, and log tampering.
-- [ ] 9. Revocation flow for issuers.
-  Verify: a revoked credential is denied on the next attempt.
-- [ ] 10. React screens: student wallet, door station, issuer and admin portal.
-  Verify: each screen works against the local backend.
-- [ ] 11. First demo end to end.
-  Verify: issue three, allow, revoke one, deny, with matching database rows and audit hashes.
+- [x] 6. Hardhat project in `contracts/` with one `CampusLabAccess` contract: two-admin
+  approvals, issuer registry, issuer-scoped revocations, role-based lab hours and an
+  append-only audit log. Verify with Hardhat tests on the local chain, an allow and a
+  deny case for each rule:
+  - A change runs only when a second, different admin approves the same values within
+    24 hours. One admin alone, the same admin twice, a non-admin, different values, an
+    expired approval, or an approval from a since-removed admin never runs it.
+    Removing a role's hours runs with one admin. An admin can cancel only their own
+    approval. A call that only records an approval still succeeds, so the issuer tool
+    and portal must confirm a change by its ChangeExecuted event.
+    Setting or removing a role's hours voids older pending hours approvals for that
+    lab and role, so they cannot restore removed hours without fresh approval.
+    `npm run typecheck` passes on the tests and deploy script.
+  - Deployment rejects fewer than two admins, a missing issuer type, a zero address or
+    any address reused across roles. Adding an issuer under a second type, or removing
+    the last issuer of a type or the second-to-last admin, is rejected.
+  - Only an active issuer can revoke; `isRevoked(issuer, hash)` ignores revocations
+    sent by any other issuer; revocations cannot be undone.
+  - Hours: the opening minute is allowed, the closing minute and the minute before
+    opening are denied, other days and unknown roles are denied, and schedules with no
+    days, invalid days, opening not before closing, or closing after midnight are rejected.
+  - The recorder can append audit hashes but cannot manage admins, issuers or the
+    recorder, change hours, or revoke. Audit entries cannot be zero or overwritten.
+  - Nothing personal is stored or emitted, and a deploy script runs against a local node.
+- [ ] 7. Credential issuance: EIP-712 types naming the student wallet address, with
+  the fictional test ID in the enrollment credential; signing with the local issuer
+  tool and its three issuer keys; fictional students to issue to.
+  Verify: tests for valid signatures, an issuer signing the wrong type, and an
+  edited test ID or wallet address breaking the signature.
+- [ ] 8. Access check for a simulated tap: test ID and lab in, then challenge,
+  wallet signature, issuer authority, credential signatures, wallet and test ID
+  match across all three credentials, expiry, on-chain revocation, correct lab and
+  allowed hours. Log every attempt to PostgreSQL and send its audit hash to the
+  chain with a pending, confirmed or failed status.
+  Verify: allow and deny tests for every check, plus a test ID tapped with no
+  signature, a signature from another student's wallet, a signature over another
+  nonce or lab, a replayed signature, forgery, unavailable chain or database,
+  and log tampering.
+  Lab hours: take the time from the backend's own clock, convert it to America/Chicago
+  with a time-zone database (Python zoneinfo, which needs the tzdata package on
+  Windows), and pass the weekday and minute to `isWithinHours`. Ignore any time in the
+  request. A revert or missing schedule denies. Tests: opening minute allowed, closing
+  minute and the minute before opening denied, midnight and the day change, the
+  spring-forward day (02:00 to 02:59 does not exist) and the fall-back day (01:00 to
+  01:59 happens twice) checked against local hours, and a request-supplied time ignored.
+  Chain clients check ChangeExecuted and the resulting state, not just a successful receipt.
+- [ ] 9. Revocation: an issuer revokes a credential on-chain with the issuer tool,
+  and the backend and portal report it revoked only after the transaction is confirmed.
+  Verify: the next tap after confirmation is denied, and an unreachable chain denies.
+- [ ] 10. React demo screens on one laptop: student selector, "Simulate BearCard
+  Tap" button, simulated wallet with in-memory keys, simulated door (Unlocked or
+  Access denied), activity log with audit-hash confirmation status, and the issuer
+  and admin portal (status only, no keys).
+  Verify: each screen works against the local backend and chain.
+- [ ] 11. Main demo end to end.
+  Verify: allow with valid credentials, revoke training on-chain, wait for
+  confirmation, deny the next tap, with matching database rows and confirmed audit hashes.
 
 ## Later
 Ideas that came up mid-build. Not started until moved into Steps.
 - Limit repeated failed logins per username.
 - Set the Secure flag on the session cookie if the demo is ever served over HTTPS.
 - Limit how often a door station can request challenges, and clear out old used or expired ones.
+- Real BearCard tap with a card reader, only with UCA approval.
+- Student wallet on a phone, started by an NFC sticker or QR code at the door.
+- A physical lock or relay driven by the door result.
 
 ## Done
 - 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.
@@ -78,3 +179,5 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - 2026-11-16: Step 3. PostgreSQL 17 with Alembic migration 0001 for staff_accounts, challenges and access_attempts; 20 tests pass against the local test database.
 - 2026-11-17: Step 4. Staff login with argon2 password hashes and 8-hour sessions stored as token hashes in staff_sessions (migration 0002). Login, logout, /auth/me and admin-only /admin/staff; database errors deny with 503. 38 tests pass, plus a live login check against the running server.
 - 2026-11-17: Step 5. POST /challenges issues a random 32-byte nonce for a lab, expiring 30 seconds later by the database clock. consume_challenge uses it once with a single atomic update and reports why a challenge is refused (unknown, other lab, expired, already used). 53 tests pass; the 8-way simultaneous use test passed 20 of 20 runs; a live run confirmed reuse and real 30-second expiry are refused.
+- 2026-11-19: Step 6. Hardhat 3.22.0 project in `contracts/` on Node.js 26 LTS with one CampusLabAccess contract (solc 0.8.28): two-admin approvals with a 24-hour window and cancel, issuer registry with all three types required and distinct role addresses, issuer-scoped revocations, role-based lab hours in America/Chicago, and an append-only audit log for the recorder. 52 Hardhat tests pass; five deliberate contract breaks were each caught by the tests; an independent read-only review found no high-severity issues and its test gaps were added; the deploy script set both lab-101 schedules on a fresh local node and refuses other networks.
+- 2026-11-25: Step 6 cleanup. TypeChain bindings and `npm run typecheck`; hours approvals tied to a per lab and role epoch so removed hours need fresh approval; deploy script checks ChangeApproved, then ChangeExecuted for the same action, then the stored hours. 58 Hardhat tests pass, typecheck passes, fresh deploy to a node bound to 127.0.0.1 succeeded.
