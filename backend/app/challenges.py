@@ -87,6 +87,15 @@ def consume_challenge(db: Session, nonce: str, lab_id: str) -> ConsumeResult:
     return ConsumeResult(ok=False, reason=reason, challenge_id=row.id)
 
 
+def challenge_still_valid(db: Session, challenge_id: int) -> bool:
+    """true only if the challenge has not expired by the database's current clock."""
+    # clock_timestamp is the real time now, not the start of the transaction like now()
+    still_valid = db.scalar(
+        select(Challenge.expires_at > func.clock_timestamp()).where(Challenge.id == challenge_id)
+    )
+    return still_valid is True
+
+
 @router.post("/challenges", status_code=status.HTTP_201_CREATED)
 def issue_challenge(body: ChallengeRequest, db: Session = Depends(get_db)) -> ChallengeOut:
     challenge = create_challenge(db, body.lab_id)

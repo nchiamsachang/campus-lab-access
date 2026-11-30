@@ -12,9 +12,10 @@ Students need valid enrollment, safety training, and lab permission credentials 
 - Door challenges: `POST /challenges` gives a door station a one-time random nonce for its lab. It expires after 30 seconds and can be used once, even when several requests arrive at the same moment.
 - Smart contract `CampusLabAccess` in `contracts/` (Hardhat, local chain only): issuer and admin changes need two different admins, all three credential types are always required, each issuer can revoke only its own credentials, lab hours are set per role in Chicago time, only the recorder account can append audit hashes, and each deployment gets a fresh random public salt. The contract checks a weekday and minute it is given; it does not read the time itself.
 - Issuer tool in `issuer-tool/`: one encrypted key per issuer (department, safety office, faculty sponsor) and signed EIP-712 credentials for enrollment, safety training and lab permission, saved as local JSON files. It signs only after the chain confirms the issuer is active for that credential type.
+- Door access check: `POST /access/check` takes the lab, fictional test ID, wallet, the wallet's signature over a fresh challenge and the three credentials. It checks every credential against the contract (issuer, revocation, deployment salt), the lab and the role's hours in Chicago time, logs every attempt to PostgreSQL, and denies on any error. A test ID alone never opens the door. On-chain audit enforcement is still pending (step 8b): for now an allow does not wait for an audit hash.
 - Tests for the health check, the table rules, challenges (expiry, reuse, wrong lab, simultaneous use), and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
 
-No door checks, wallet or screens yet, and the backend does not talk to the chain yet.
+No wallet or screens yet, and no audit hashes on chain yet.
 
 ## Run the backend
 
@@ -115,4 +116,4 @@ Credential, revocation and access checks are planned, not yet verified. The loca
 
 ## Next step
 
-Roadmap step 8: the access check for a simulated BearCard tap.
+Roadmap step 8b: audit hashes on chain, written by the backend's recorder key.

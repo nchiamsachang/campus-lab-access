@@ -166,15 +166,17 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   must be canonical (low s) as ethers requires; `verify` also needs the chain to confirm
   the issuer is active and has not revoked the credential; registration resumes a
   half-finished approval and retires earlier issuer keys.
-- [ ] 8. Access check for a simulated tap: test ID and lab in, then challenge,
-  wallet signature, issuer authority, credential signatures, wallet and test ID
-  match across all three credentials, expiry, on-chain revocation, correct lab and
-  allowed hours. Log every attempt to PostgreSQL and send its audit hash to the
-  chain with a pending, confirmed or failed status.
-  Verify: allow and deny tests for every check, plus a test ID tapped with no
-  signature, a signature from another student's wallet, a signature over another
-  nonce or lab, a replayed signature, forgery, unavailable chain or database,
-  and log tampering.
+- [x] 8a. Access check for a simulated tap: `POST /access/check` takes the lab, test ID,
+  wallet, a DoorChallenge signature (EIP-712, same salted domain as the credentials) and
+  the three credentials. Checks: challenge (atomic, single use, this lab), challenge
+  signature from the wallet, each credential's signature against the salt read from the
+  contract, issuer active for its type and not revoked on chain, the same wallet and test
+  ID in all three, validity dates, lab permission for this lab, and the role's hours.
+  Every attempt is logged to PostgreSQL with its reason; any error denies.
+  Verify: allow and deny tests for every check, plus a test ID tapped with no signature,
+  a signature from another student's wallet, a signature over another nonce or lab, a
+  replayed signature, forgery, unavailable chain or database, and credentials the issuer
+  tool itself signed.
   Lab hours: take the time from the backend's own clock, convert it to America/Chicago
   with a time-zone database (Python zoneinfo, which needs the tzdata package on
   Windows), and pass the weekday and minute to `isWithinHours`. Ignore any time in the
@@ -182,6 +184,13 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   minute and the minute before opening denied, midnight and the day change, the
   spring-forward day (02:00 to 02:59 does not exist) and the fall-back day (01:00 to
   01:59 happens twice) checked against local hours, and a request-supplied time ignored.
+- [ ] 8b. Audit hashes: the recorder key in an encrypted keystore unlocked at backend
+  startup, registered through two-admin approval; each attempt's hash written on chain
+  with a pending, confirmed or failed status; the door opens only when the audit hash is
+  confirmed.
+  Verify: confirmed and failed audit paths, an allow turned into a deny when the audit
+  cannot be written, the recorder limited to appending, and log tampering detected by
+  recomputing a row's hash against the chain.
   Chain clients check ChangeExecuted and the resulting state, not just a successful receipt.
 - [ ] 9. Revocation: an issuer revokes a credential on-chain with the issuer tool,
   and the backend and portal report it revoked only after the transaction is confirmed.
@@ -214,3 +223,4 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - 2026-11-25: Step 6 cleanup. TypeChain bindings and `npm run typecheck`; hours approvals tied to a per lab and role epoch so removed hours need fresh approval; deploy script checks ChangeApproved, then ChangeExecuted for the same action, then the stored hours. 58 Hardhat tests pass, typecheck passes, fresh deploy to a node bound to 127.0.0.1 succeeded.
 - 2026-11-25: Step 7. Issuer tool in `issuer-tool/` (web3 8.0.0, eth-account 0.14.0): encrypted per-issuer keystores limited to the Windows account, EIP-712 credentials in format `campus-lab-credential/1`, on-chain issuer check before any password prompt, and `npm run register-issuers:local` for two-admin registration. 109 issuer tool tests (including a private Hardhat node and ethers cross-checks) and 65 contract tests pass; a live run issued and verified all three credentials, resumed a half-finished registration and refused a retired key's credential.
 - 2026-11-25: Step 7 follow-up. Per-deployment `deploymentSalt` in the contract and the EIP-712 domain; reset regression shows old revoked and unrevoked credentials refused after a redeploy at the same chain id and address, new ones accepted, and a copied salt breaking the signature. 122 issuer tool tests, 67 contract tests and typecheck pass; live deploy cycles confirmed it.
+- 2026-11-30: Step 8a. `POST /access/check` with an EIP-712 DoorChallenge on the salted domain, verify-only credential copy in the backend, chain reads pinned to one block with an 8 second budget, Chicago hours from the backend clock, and every attempt logged (migration 0003: student_id, identity_verified, nullable lab_id). 117 backend tests pass, six deliberately disabled checks were each caught, an independent review's findings were fixed, and a live run allowed a valid tap and denied a replay, an unsigned tap, an imposter wallet and a malformed body.

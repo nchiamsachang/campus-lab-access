@@ -44,3 +44,18 @@ class StaffSession(Base):
     staff_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("staff_accounts.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AccessAttempt(Base):
+    __tablename__ = "access_attempts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lab_id: Mapped[str | None] = mapped_column(Text)
+    student_id: Mapped[str | None] = mapped_column(Text)
+    identity_verified: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    wallet_address: Mapped[str | None] = mapped_column(Text)
+    challenge_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("challenges.id"))
+    decision: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    audit_hash: Mapped[str | None] = mapped_column(Text)
