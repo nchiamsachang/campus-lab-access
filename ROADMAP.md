@@ -84,6 +84,16 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   asks whether a credential was revoked by its own issuer, so another issuer
   submitting the same hash changes nothing. The credential type comes from the
   issuer registry, never from a label the caller supplies.
+- 2026-11-25: Credential format `campus-lab-credential/1`. EIP-712 domain
+  {name "CampusLabAccess", version "1", chainId, verifyingContract = the
+  CampusLabAccess address, salt = the contract's deploymentSalt}. One struct per type (EnrollmentCredential,
+  SafetyTrainingCredential, LabPermissionCredential) sharing credentialId (random
+  bytes32), credentialType (0, 1, 2 as on chain), issuer, holder (student wallet),
+  studentId (fictional, TEST- plus 4 to 8 digits), validFrom and validUntil (Unix
+  seconds, at most 366 days apart). Type fields: department; trainingId; labId and
+  accessRole (hashed with keccak256 to match the contract's lab and role ids). The
+  credential hash is the EIP-712 digest, which step 9 revokes on-chain. Verifiers use
+  the built-in types, never types read from a file.
 - 2026-11-18: Role-based lab hours. Each lab has hours per access role, in
   America/Chicago local time (Conway, Arkansas). Days run Monday to Sunday; the
   opening minute is inclusive and the closing minute exclusive, within one day (no
@@ -92,6 +102,18 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   with a time-zone-aware conversion to America/Chicago, never from browser-supplied
   time or a fixed UTC offset. A missing or removed schedule denies. The student's role comes
   from the lab permission credential (step 7).
+- 2026-11-25: Credentials are tied to one deployment. The deploy script passes a fresh
+  random bytes32 input, the contract mixes it with its block (chain id, address, number,
+  timestamp, prevrandao) and stores the result immutably as `deploymentSalt` (public, an
+  id and not a key), so even a reused input gives a new salt. It is the EIP-712 domain salt. Issuance and verification read
+  the salt from the deployed contract and refuse a deployment file that disagrees.
+  Credentials without a salt are refused, with no fallback, and signature checks always
+  need an expected domain. Chain reads in one check are pinned to one block and refused if
+  that block's hash changes meanwhile; issuance re-checks the chain after the password
+  prompt. A chain reset still loses all chain state (issuers, hours, revocations). A
+  credential only verifies against the deployment whose salt it was signed with, so any
+  deployment with a different salt rejects it, even at the same chain id and address with
+  the same issuer keys.
 
 ## Steps
 - [x] 1. Backend skeleton in `backend/` with GET /health and one test.
@@ -130,11 +152,20 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   - The recorder can append audit hashes but cannot manage admins, issuers or the
     recorder, change hours, or revoke. Audit entries cannot be zero or overwritten.
   - Nothing personal is stored or emitted, and a deploy script runs against a local node.
-- [ ] 7. Credential issuance: EIP-712 types naming the student wallet address, with
-  the fictional test ID in the enrollment credential; signing with the local issuer
-  tool and its three issuer keys; fictional students to issue to.
-  Verify: tests for valid signatures, an issuer signing the wrong type, and an
-  edited test ID or wallet address breaking the signature.
+- [x] 7. Credential issuance with the local issuer tool in `issuer-tool/`: one encrypted
+  keystore per issuer (department, safety office, faculty sponsor), EIP-712 credentials
+  for enrollment, safety training and lab permission, exported as local JSON files, and
+  `npm run register-issuers:local` to swap the placeholder issuers for these keys
+  through two-admin approval (recorder placeholder kept until step 8).
+  Verify: signatures recover the issuer in Python and in ethers, with matching digests;
+  any edited field, another chain or contract, or another signer is refused; an issuer
+  outside its type, an unregistered or removed issuer, an unreachable chain, the wrong
+  chain id, a missing contract or a non-local RPC signs nothing; invalid fields and
+  validity periods are refused; wrong passwords, reused passwords and overwrites are
+  refused; key and credential files are limited to the current Windows account; signatures
+  must be canonical (low s) as ethers requires; `verify` also needs the chain to confirm
+  the issuer is active and has not revoked the credential; registration resumes a
+  half-finished approval and retires earlier issuer keys.
 - [ ] 8. Access check for a simulated tap: test ID and lab in, then challenge,
   wallet signature, issuer authority, credential signatures, wallet and test ID
   match across all three credentials, expiry, on-chain revocation, correct lab and
@@ -181,3 +212,5 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - 2026-11-17: Step 5. POST /challenges issues a random 32-byte nonce for a lab, expiring 30 seconds later by the database clock. consume_challenge uses it once with a single atomic update and reports why a challenge is refused (unknown, other lab, expired, already used). 53 tests pass; the 8-way simultaneous use test passed 20 of 20 runs; a live run confirmed reuse and real 30-second expiry are refused.
 - 2026-11-19: Step 6. Hardhat 3.22.0 project in `contracts/` on Node.js 26 LTS with one CampusLabAccess contract (solc 0.8.28): two-admin approvals with a 24-hour window and cancel, issuer registry with all three types required and distinct role addresses, issuer-scoped revocations, role-based lab hours in America/Chicago, and an append-only audit log for the recorder. 52 Hardhat tests pass; five deliberate contract breaks were each caught by the tests; an independent read-only review found no high-severity issues and its test gaps were added; the deploy script set both lab-101 schedules on a fresh local node and refuses other networks.
 - 2026-11-25: Step 6 cleanup. TypeChain bindings and `npm run typecheck`; hours approvals tied to a per lab and role epoch so removed hours need fresh approval; deploy script checks ChangeApproved, then ChangeExecuted for the same action, then the stored hours. 58 Hardhat tests pass, typecheck passes, fresh deploy to a node bound to 127.0.0.1 succeeded.
+- 2026-11-25: Step 7. Issuer tool in `issuer-tool/` (web3 8.0.0, eth-account 0.14.0): encrypted per-issuer keystores limited to the Windows account, EIP-712 credentials in format `campus-lab-credential/1`, on-chain issuer check before any password prompt, and `npm run register-issuers:local` for two-admin registration. 109 issuer tool tests (including a private Hardhat node and ethers cross-checks) and 65 contract tests pass; a live run issued and verified all three credentials, resumed a half-finished registration and refused a retired key's credential.
+- 2026-11-25: Step 7 follow-up. Per-deployment `deploymentSalt` in the contract and the EIP-712 domain; reset regression shows old revoked and unrevoked credentials refused after a redeploy at the same chain id and address, new ones accepted, and a copied salt breaking the signature. 122 issuer tool tests, 67 contract tests and typecheck pass; live deploy cycles confirmed it.

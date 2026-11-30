@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import type { ContractTransactionReceipt, LogDescription } from "ethers";
 import { network } from "hardhat";
+import { actionIdFor, runWithTwoAdmins } from "./lib/approvals.ts";
 
 const connection = await network.create();
 // a deploy to the throwaway in-process chain would save an address that no longer exists
@@ -12,12 +12,19 @@ const { ethers } = connection;
 // hardhat node test accounts stand in for issuers and the recorder until their keystores exist
 const [admin1, admin2, enrollment, safety, labPermission, recorder] = await ethers.getSigners();
 
+// fresh random input for the domain salt, the contract mixes in its block, public by design
+const saltInput = ethers.hexlify(ethers.randomBytes(32));
 const access = await ethers.deployContract("CampusLabAccess", [
   [admin1.address, admin2.address],
   [enrollment.address, safety.address, labPermission.address],
   recorder.address,
+  saltInput,
 ]);
 await access.waitForDeployment();
+const deploymentSalt = await access.deploymentSalt();
+if (deploymentSalt === ethers.ZeroHash || deploymentSalt === saltInput) {
+  throw new Error("the deployed contract did not derive a fresh salt");
+}
 const deployTx = access.deploymentTransaction();
 const deployReceipt = deployTx ? await deployTx.wait() : null;
 
@@ -30,33 +37,18 @@ const schedules = [
   { role: "assistant", days: MONDAY_TO_SATURDAY, open: 7 * 60, close: 22 * 60 },
 ];
 
-// a successful transaction may only record an approval, so read the events it emitted
-function eventsIn(receipt: ContractTransactionReceipt | null, name: string): LogDescription[] {
-  if (receipt === null || receipt.status !== 1) throw new Error("transaction failed");
-  return receipt.logs
-    .map((log) => access.interface.parseLog(log))
-    .filter((parsed): parsed is LogDescription => parsed !== null && parsed.name === name);
-}
-
 for (const s of schedules) {
   const labId = ethers.id(LAB);
   const role = ethers.id(s.role);
 
-  // first admin: expect an approval to be recorded and nothing to run
-  const first = await (await access.connect(admin1).setSchedule(labId, role, s.days, s.open, s.close)).wait();
-  const approved = eventsIn(first, "ChangeApproved");
-  const [approval] = approved;
-  if (approved.length !== 1 || approval === undefined || eventsIn(first, "ChangeExecuted").length !== 0) {
-    throw new Error(`${LAB} ${s.role}: first approval was not recorded as expected`);
-  }
-  const actionId = String(approval.args.actionId);
-
-  // second admin: expect the same action to run
-  const second = await (await access.connect(admin2).setSchedule(labId, role, s.days, s.open, s.close)).wait();
-  const executed = eventsIn(second, "ChangeExecuted");
-  if (executed.length !== 1 || String(executed[0]?.args.actionId) !== actionId) {
-    throw new Error(`${LAB} ${s.role}: second approval did not execute the change`);
-  }
+  // a successful transaction may only record an approval, so the helper checks the events
+  const epoch = await access.scheduleEpoch(labId, role);
+  const actionId = actionIdFor(access, "setSchedule", ["bytes32", "bytes32", "uint8", "uint16", "uint16", "uint64"], [
+    labId, role, s.days, s.open, s.close, epoch,
+  ]);
+  await runWithTwoAdmins(access, `${LAB} ${s.role}`, actionId, [admin1, admin2], (admin) =>
+    access.connect(admin).setSchedule(labId, role, s.days, s.open, s.close),
+  );
 
   // then confirm the stored schedule is exactly what was asked for
   const stored = await access.getSchedule(labId, role);
@@ -72,6 +64,7 @@ const deployment = {
   contract: "CampusLabAccess",
   address,
   chainId: Number(chainId),
+  deploymentSalt,
   deployBlock: deployReceipt?.blockNumber ?? null,
   timezone: await access.TIMEZONE(),
   admins: [admin1.address, admin2.address],

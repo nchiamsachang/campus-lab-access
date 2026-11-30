@@ -10,10 +10,11 @@ Students need valid enrollment, safety training, and lab permission credentials 
 - PostgreSQL tables for staff accounts, login sessions, door challenges and access attempts, created with Alembic migrations.
 - Staff login for admins and issuers: `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, and the admin-only `GET /admin/staff`. Passwords are stored as argon2 hashes and the session cookie is HttpOnly.
 - Door challenges: `POST /challenges` gives a door station a one-time random nonce for its lab. It expires after 30 seconds and can be used once, even when several requests arrive at the same moment.
-- Smart contract `CampusLabAccess` in `contracts/` (Hardhat, local chain only): issuer and admin changes need two different admins, all three credential types are always required, each issuer can revoke only its own credentials, lab hours are set per role in Chicago time, and only the recorder account can append audit hashes. The contract checks a weekday and minute it is given; it does not read the time itself.
+- Smart contract `CampusLabAccess` in `contracts/` (Hardhat, local chain only): issuer and admin changes need two different admins, all three credential types are always required, each issuer can revoke only its own credentials, lab hours are set per role in Chicago time, only the recorder account can append audit hashes, and each deployment gets a fresh random public salt. The contract checks a weekday and minute it is given; it does not read the time itself.
+- Issuer tool in `issuer-tool/`: one encrypted key per issuer (department, safety office, faculty sponsor) and signed EIP-712 credentials for enrollment, safety training and lab permission, saved as local JSON files. It signs only after the chain confirms the issuer is active for that credential type.
 - Tests for the health check, the table rules, challenges (expiry, reuse, wrong lab, simultaneous use), and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
 
-No credentials, door checks or screens yet, and the backend does not talk to the chain yet.
+No door checks, wallet or screens yet, and the backend does not talk to the chain yet.
 
 ## Run the backend
 
@@ -48,7 +49,37 @@ npx hardhat test
 npm run node
 ```
 
-With the node running, `npm run deploy:local` in a second terminal deploys the contract and sets demo hours for `lab-101`. The local chain forgets everything when the node stops. Until steps 7 and 8, the issuer and recorder are Hardhat's public test accounts.
+With the node running, `npm run deploy:local` in a second terminal deploys the contract and sets demo hours for `lab-101`. The local chain forgets everything when the node stops. The recorder is still one of Hardhat's public test accounts until step 8.
+
+## Issue credentials
+
+One-time setup, from `issuer-tool/` (Python 3.13):
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pytest -q -rs
+.venv\Scripts\python.exe -m issuer_tool init-keys
+```
+
+`-rs` lists skipped tests: the chain and ethers tests need Node on PATH and `npm install` plus `npm run build` in `contracts/`. `init-keys` **prompts (hidden) twice for each of the three issuers**, a separate password each. It saves encrypted keys in `issuer-tool/keys/`, readable only by your Windows account and never committed. It never overwrites an existing key.
+
+Each demo session:
+
+1. Terminal 1, in `contracts/`: `npm run node` (leave it running).
+2. Terminal 2, in `contracts/`: `npm run deploy:local`, then `npm run register-issuers:local` (no prompts; two admins register the three issuer keys and retire the placeholders).
+3. Terminal 2, in `issuer-tool/`, issue to a student wallet address. Each command **prompts (hidden) for that issuer's password**. Until the wallet screen exists, any test address works, for example one printed by `.venv\Scripts\python.exe -c "from eth_account import Account; print(Account.create().address)"`.
+
+```powershell
+.venv\Scripts\python.exe -m issuer_tool issue enrollment --holder <wallet address> --student-id TEST-0001 --days 120 --department "Computer Science"
+.venv\Scripts\python.exe -m issuer_tool issue safety-training --holder <wallet address> --student-id TEST-0001 --days 180 --training general-lab-safety
+.venv\Scripts\python.exe -m issuer_tool issue lab-permission --holder <wallet address> --student-id TEST-0001 --days 90 --lab lab-101 --role student
+.venv\Scripts\python.exe -m issuer_tool verify credentials\<file printed by issue>.json
+```
+
+Credentials are saved in `issuer-tool/credentials/` (never committed). `verify` needs the node running and passes only if the signature is valid for this chain and contract, the credential is within its dates, and the chain says its issuer is active and has not revoked it.
+
+**After the node restarts:** all chain state is gone (issuers, hours, revocations). Run `deploy:local` and `register-issuers:local` again and issue fresh credentials. Each deployment gets its own random salt, and a credential only verifies against the deployment whose salt it was signed with, so credentials from a deployment with a different salt are refused, revoked or not, even at the same chain id and contract address. The issuer keys themselves stay valid.
 
 ## Planned stack
 
@@ -84,4 +115,4 @@ Credential, revocation and access checks are planned, not yet verified. The loca
 
 ## Next step
 
-Roadmap step 7: credential issuance with the local issuer tool and its encrypted issuer keys.
+Roadmap step 8: the access check for a simulated BearCard tap.

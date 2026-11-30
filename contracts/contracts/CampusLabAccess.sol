@@ -41,6 +41,13 @@ contract CampusLabAccess {
 
     string public constant TIMEZONE = "America/Chicago";
     uint256 public constant APPROVAL_WINDOW = 1 days;
+
+    /// @notice public id of this deployment and the eip-712 domain salt. a credential signed for a
+    /// deployment with a different salt does not match this one, even when the chain id and
+    /// contract address repeat after a local chain reset.
+    /// @dev mixes the deploy script's random input with this block, so reusing an input still
+    /// gives a new salt.
+    bytes32 public immutable deploymentSalt;
     uint256 public constant MIN_ADMINS = 2;
     uint16 public constant MINUTES_PER_DAY = 1440;
     uint8 private constant ALL_DAYS = 0x7f;
@@ -109,7 +116,10 @@ contract CampusLabAccess {
     /// @param initialAdmins at least two distinct admin addresses
     /// @param initialIssuers one issuer per credential type, indexed by CredentialType
     /// @param initialRecorder the only address allowed to append audit hashes
-    constructor(address[] memory initialAdmins, address[3] memory initialIssuers, address initialRecorder) {
+    /// @param saltInput fresh random bytes32 from the deploy script, never zero
+    constructor(address[] memory initialAdmins, address[3] memory initialIssuers, address initialRecorder, bytes32 saltInput) {
+        if (saltInput == bytes32(0)) revert ZeroValue();
+        deploymentSalt = keccak256(abi.encode(saltInput, block.chainid, address(this), block.number, block.timestamp, block.prevrandao));
         if (initialAdmins.length < MIN_ADMINS) revert TooFewAdmins();
         for (uint256 i = 0; i < initialAdmins.length; i++) {
             _claim(initialAdmins[i], Role.Admin);

@@ -1,0 +1,4 @@
+# private keys, signed credentials and machine-specific addresses stay local
+keys/
+credentials/
+addresses.json

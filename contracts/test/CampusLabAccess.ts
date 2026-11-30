@@ -17,6 +17,10 @@ const SATURDAY = 5;
 const CREDENTIAL = ethers.id("fictional credential");
 const DAY = 24 * 60 * 60;
 
+function newSalt(): string {
+  return ethers.hexlify(ethers.randomBytes(32));
+}
+
 // same id the contract builds: keccak256(abi.encode(selector, ...args))
 function actionId(fn: FunctionFragment, types: string[], values: unknown[]): string {
   return ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["bytes4", ...types], [fn.selector, ...values]));
@@ -29,6 +33,7 @@ async function deployFixture() {
     [admin1.address, admin2.address, admin3.address],
     [enrollment.address, safety.address, labPermission.address],
     recorder.address,
+    newSalt(),
   ]);
   return { access, admin1, admin2, admin3, enrollment, safety, labPermission, recorder, outsider, spare1, spare2 };
 }
@@ -39,6 +44,7 @@ async function deployTwoAdminFixture() {
     [s.admin1.address, s.admin2.address],
     [s.enrollment.address, s.safety.address, s.labPermission.address],
     s.recorder.address,
+    newSalt(),
   ]);
   return { ...s, access };
 }
@@ -70,7 +76,7 @@ describe("CampusLabAccess", function () {
       const { admin1, enrollment, safety, labPermission, recorder } = await networkHelpers.loadFixture(deployFixture);
       const factory = await ethers.getContractFactory("CampusLabAccess");
       await expect(
-        factory.deploy([admin1.address], [enrollment.address, safety.address, labPermission.address], recorder.address),
+        factory.deploy([admin1.address], [enrollment.address, safety.address, labPermission.address], recorder.address, newSalt()),
       ).to.be.revertedWithCustomError(factory, "TooFewAdmins");
     });
 
@@ -78,7 +84,7 @@ describe("CampusLabAccess", function () {
       const { admin1, admin2, enrollment, safety, recorder } = await networkHelpers.loadFixture(deployFixture);
       const factory = await ethers.getContractFactory("CampusLabAccess");
       await expect(
-        factory.deploy([admin1.address, admin2.address], [enrollment.address, safety.address, ethers.ZeroAddress], recorder.address),
+        factory.deploy([admin1.address, admin2.address], [enrollment.address, safety.address, ethers.ZeroAddress], recorder.address, newSalt()),
       ).to.be.revertedWithCustomError(factory, "ZeroAddress");
     });
 
@@ -86,7 +92,7 @@ describe("CampusLabAccess", function () {
       const { admin1, admin2, enrollment, recorder } = await networkHelpers.loadFixture(deployFixture);
       const factory = await ethers.getContractFactory("CampusLabAccess");
       await expect(
-        factory.deploy([admin1.address, admin2.address], [enrollment.address, enrollment.address, enrollment.address], recorder.address),
+        factory.deploy([admin1.address, admin2.address], [enrollment.address, enrollment.address, enrollment.address], recorder.address, newSalt()),
       ).to.be.revertedWithCustomError(factory, "AddressInUse");
     });
 
@@ -102,12 +108,33 @@ describe("CampusLabAccess", function () {
         [[admin1.address, admin2.address], [admin1.address, safety.address, labPermission.address], recorder.address],
       ];
       for (const args of bad) {
-        await expect(factory.deploy(...args)).to.be.revertedWithCustomError(factory, "AddressInUse");
+        await expect(factory.deploy(...args, newSalt())).to.be.revertedWithCustomError(factory, "AddressInUse");
       }
       await expect(
-        factory.deploy([admin1.address, admin2.address], issuers, ethers.ZeroAddress),
+        factory.deploy([admin1.address, admin2.address], issuers, ethers.ZeroAddress, newSalt()),
       ).to.be.revertedWithCustomError(factory, "ZeroAddress");
     });
+
+    it("derives a fresh salt even when the same input is reused", async function () {
+      const { admin1, admin2, enrollment, safety, labPermission, recorder } = await networkHelpers.loadFixture(deployFixture);
+      const input = newSalt();
+      const args = [[admin1.address, admin2.address], [enrollment.address, safety.address, labPermission.address], recorder.address, input] as const;
+      const first = await ethers.deployContract("CampusLabAccess", [...args]);
+      const second = await ethers.deployContract("CampusLabAccess", [...args]);
+      const [a, b] = [await first.deploymentSalt(), await second.deploymentSalt()];
+      expect(a).to.not.equal(ethers.ZeroHash);
+      expect(a).to.not.equal(input);
+      expect(a).to.not.equal(b);
+    });
+
+    it("rejects a zero deployment salt", async function () {
+      const { admin1, admin2, enrollment, safety, labPermission, recorder } = await networkHelpers.loadFixture(deployFixture);
+      const factory = await ethers.getContractFactory("CampusLabAccess");
+      await expect(
+        factory.deploy([admin1.address, admin2.address], [enrollment.address, safety.address, labPermission.address], recorder.address, ethers.ZeroHash),
+      ).to.be.revertedWithCustomError(factory, "ZeroValue");
+    });
+
   });
 
   describe("two-admin approval", function () {
