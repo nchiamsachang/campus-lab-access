@@ -108,6 +108,11 @@ class ChainView:
             # fail closed: any error talking to the chain is a refusal
             raise ChainUnavailable(f"chain read failed ({type(error).__name__})") from None
 
+    @property
+    def block(self) -> int:
+        """the block every read of this view is pinned to."""
+        return self._block
+
     def is_authorized_issuer(self, issuer: str, type_id: int) -> bool:
         return self._call(self._read, "isAuthorizedIssuer", issuer, type_id) is True
 

@@ -364,3 +364,231 @@ def test_a_chain_reset_between_reads_fails_closed(monkeypatch, node, contract, d
     calls.clear()
     with pytest.raises(ChainCheckError, match="chain changed during the check"):
         confirm_issuer_authorized(RPC, deployment, issuer_keys["department"], 0)
+
+
+# step 9: revocation with the issuer tool
+
+
+def fund(w3, address):
+    w3.eth.wait_for_transaction_receipt(w3.eth.send_transaction({"from": w3.eth.accounts[0], "to": address, "value": 10**18}))
+
+
+def revoke_with(keys_dir, document, deployment, issuer_name, password=None, rpc=RPC, wait=10.0):
+    from issuer_tool.revoke import revoke
+
+    asked = []
+
+    def get_password():
+        asked.append(True)
+        return password or PASSWORDS[issuer_name]
+
+    try:
+        return revoke(keys_dir=keys_dir, document=document, get_password=get_password, deployment=deployment, rpc_url=rpc, wait=wait)
+    finally:
+        revoke_with.asked = asked
+
+
+def test_an_issuer_revokes_its_own_credential_and_it_is_confirmed(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    safety = issuer_keys["safety_office"]
+    two_admins(node, contract, "addIssuer", safety, 1)
+    fund(node, safety)
+    _, document = issue_with(keys_dir, "safety_office", "safety_training", deployment, tmp_path / "out", holder)
+    credential_type, revocation = revoke_with(keys_dir, document, deployment, "safety_office")
+    assert credential_type == "safety_training"
+    assert contract.functions.isRevoked(safety, document["credentialHash"]).call(block_identifier=revocation.block) is True
+    with pytest.raises(ChainCheckError, match="revoked"):
+        confirm_credential_status(RPC, deployment, safety, 1, document["credentialHash"])
+    # a second revoke is refused before any password
+    with pytest.raises(ChainCheckError, match="already revoked"):
+        revoke_with(keys_dir, document, deployment, "safety_office")
+    assert revoke_with.asked == []
+
+
+def test_another_machines_key_cannot_revoke(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    from issuer_tool import keystore
+    from issuer_tool.credentials import CredentialError
+
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    other_keys = tmp_path / "other-machine-keys"
+    keystore.create_keystore(other_keys, "department", "another-department-pass-9")
+    with pytest.raises(CredentialError, match="not by this machine's department key"):
+        revoke_with(other_keys, document, deployment, "department", password="another-department-pass-9")
+    assert revoke_with.asked == []
+
+
+def test_a_credential_from_another_deployment_cannot_be_revoked(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    from issuer_tool.credentials import CredentialError
+
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    document["domain"]["salt"] = "0x" + "a5" * 32
+    with pytest.raises(CredentialError):
+        revoke_with(keys_dir, document, deployment, "department")
+    assert revoke_with.asked == []
+
+
+def test_a_removed_issuer_cannot_revoke(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    sponsor = issuer_keys["faculty_sponsor"]
+    two_admins(node, contract, "addIssuer", sponsor, 2)
+    fund(node, sponsor)
+    _, document = issue_with(keys_dir, "faculty_sponsor", "lab_permission", deployment, tmp_path / "out", holder)
+    two_admins(node, contract, "removeIssuer", sponsor)
+    with pytest.raises(ChainCheckError, match="not an active issuer"):
+        revoke_with(keys_dir, document, deployment, "faculty_sponsor")
+    assert revoke_with.asked == []
+
+
+def test_an_unfunded_key_is_told_to_get_gas_before_any_password(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    with pytest.raises(ChainCheckError, match="no local ETH"):
+        revoke_with(keys_dir, document, deployment, "department")
+    assert revoke_with.asked == []
+
+
+def test_a_wrong_password_sends_nothing(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    from issuer_tool.keystore import KeystoreError
+
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    fund(node, department)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    with pytest.raises(KeystoreError, match="wrong password"):
+        revoke_with(keys_dir, document, deployment, "department", password="not-the-right-password")
+    assert contract.functions.isRevoked(department, document["credentialHash"]).call() is False
+
+
+def test_an_unreachable_chain_revokes_nothing(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    with pytest.raises(ChainCheckError, match="could not confirm"):
+        revoke_with(keys_dir, document, deployment, "department", rpc="http://127.0.0.1:8599")
+    assert revoke_with.asked == []
+
+
+def test_an_unconfirmed_revocation_is_never_reported_as_done(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    safety = issuer_keys["safety_office"]
+    two_admins(node, contract, "addIssuer", safety, 1)
+    fund(node, safety)
+    _, document = issue_with(keys_dir, "safety_office", "safety_training", deployment, tmp_path / "out", holder)
+    node.provider.make_request("evm_setAutomine", [False])
+    try:
+        with pytest.raises(ChainCheckError, match="not confirmed yet"):
+            revoke_with(keys_dir, document, deployment, "safety_office", wait=1.0)
+        # still waiting in the node, so the chain does not count it yet
+        assert contract.functions.isRevoked(safety, document["credentialHash"]).call() is False
+        confirm_credential_status(RPC, deployment, safety, 1, document["credentialHash"])
+        node.provider.make_request("evm_mine", [])
+        assert contract.functions.isRevoked(safety, document["credentialHash"]).call() is True
+    finally:
+        node.provider.make_request("evm_setAutomine", [True])
+
+
+def test_cli_revoke_keeps_contents_out_of_the_output(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path, capsys, monkeypatch):
+    import getpass
+
+    department = issuer_keys["department"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    fund(node, department)
+    path, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+    deployment_file = tmp_path / "deployment.json"
+    deployment_file.write_text(json.dumps({"address": deployment.address, "chainId": deployment.chain_id, "deploymentSalt": deployment.salt}))
+    monkeypatch.setattr(cli, "KEYS_DIR", keys_dir)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": PASSWORDS["department"])
+    capsys.readouterr()
+    assert cli.main(["revoke", str(path), "--rpc", RPC, "--deployment", str(deployment_file)]) == 0
+    out = capsys.readouterr()
+    assert "confirmed in block" in out.out
+    for private in ("TEST-0101", holder, PASSWORDS["department"]):
+        assert private not in out.out + out.err
+
+
+# step 9 review follow-ups
+
+
+def test_a_key_swapped_during_the_prompt_revokes_nothing(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    import shutil as sh
+
+    from issuer_tool.revoke import revoke
+
+    department, safety = issuer_keys["department"], issuer_keys["safety_office"]
+    two_admins(node, contract, "addIssuer", department, 0)
+    two_admins(node, contract, "addIssuer", safety, 1)
+    fund(node, department)
+    fund(node, safety)
+    _, document = issue_with(keys_dir, "department", "enrollment", deployment, tmp_path / "out", holder)
+
+    def swap_then_answer():
+        # someone replaces the department key file with the safety office key while the prompt is open
+        (keys_dir / "department.json").unlink()
+        sh.copy(keys_dir / "safety_office.json", keys_dir / "department.json")
+        return PASSWORDS["safety_office"]
+
+    with pytest.raises(ChainCheckError, match="not the credential's issuer"):
+        revoke(keys_dir=keys_dir, document=document, get_password=swap_then_answer, deployment=deployment, rpc_url=RPC)
+    assert contract.functions.isRevoked(department, document["credentialHash"]).call() is False
+    assert contract.functions.isRevoked(safety, document["credentialHash"]).call() is False
+
+
+def test_a_rerun_while_an_earlier_revoke_waits_is_refused(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    safety = issuer_keys["safety_office"]
+    two_admins(node, contract, "addIssuer", safety, 1)
+    fund(node, safety)
+    _, document = issue_with(keys_dir, "safety_office", "safety_training", deployment, tmp_path / "out", holder)
+    node.provider.make_request("evm_setAutomine", [False])
+    try:
+        with pytest.raises(ChainCheckError, match="not confirmed yet"):
+            revoke_with(keys_dir, document, deployment, "safety_office", wait=1.0)
+        with pytest.raises(ChainCheckError, match="still waiting to be mined"):
+            revoke_with(keys_dir, document, deployment, "safety_office", wait=1.0)
+        assert revoke_with.asked == []
+        node.provider.make_request("evm_mine", [])
+    finally:
+        node.provider.make_request("evm_setAutomine", [True])
+    assert contract.functions.isRevoked(safety, document["credentialHash"]).call() is True
+
+
+def test_an_issuer_removed_during_the_prompt_revokes_nothing(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path):
+    from issuer_tool.revoke import revoke
+
+    sponsor = issuer_keys["faculty_sponsor"]
+    two_admins(node, contract, "addIssuer", sponsor, 2)
+    fund(node, sponsor)
+    _, document = issue_with(keys_dir, "faculty_sponsor", "lab_permission", deployment, tmp_path / "out", holder)
+
+    def remove_then_answer():
+        two_admins(node, contract, "removeIssuer", sponsor)
+        return PASSWORDS["faculty_sponsor"]
+
+    with pytest.raises(ChainCheckError, match="could not be sent .*nothing was revoked"):
+        revoke(keys_dir=keys_dir, document=document, get_password=remove_then_answer, deployment=deployment, rpc_url=RPC)
+    assert contract.functions.isRevoked(sponsor, document["credentialHash"]).call() is False
+
+
+def test_cli_revoke_timeout_exits_1_and_claims_nothing(node, contract, deployment, keys_dir, issuer_keys, holder, tmp_path, capsys, monkeypatch):
+    import getpass
+
+    safety = issuer_keys["safety_office"]
+    two_admins(node, contract, "addIssuer", safety, 1)
+    fund(node, safety)
+    path, _ = issue_with(keys_dir, "safety_office", "safety_training", deployment, tmp_path / "out", holder)
+    deployment_file = tmp_path / "deployment.json"
+    deployment_file.write_text(json.dumps({"address": deployment.address, "chainId": deployment.chain_id, "deploymentSalt": deployment.salt}))
+    monkeypatch.setattr(cli, "KEYS_DIR", keys_dir)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": PASSWORDS["safety_office"])
+    capsys.readouterr()
+    node.provider.make_request("evm_setAutomine", [False])
+    try:
+        code = cli.main(["revoke", str(path), "--rpc", RPC, "--deployment", str(deployment_file), "--wait", "1"])
+        out = capsys.readouterr()
+        node.provider.make_request("evm_mine", [])
+    finally:
+        node.provider.make_request("evm_setAutomine", [True])
+    assert code == 1
+    assert out.out == ""
+    assert "not confirmed yet" in out.err

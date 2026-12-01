@@ -990,3 +990,93 @@ def test_an_unlock_cannot_be_confirmed_while_the_chain_is_down(admin_client, db_
     monkeypatch.setenv("CHAIN_RPC_URL", "http://127.0.0.1:8599")
     report = admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()
     assert (report["verdict"], report["outcome"], report["door_opened"]) == ("chain unavailable", "unverified", None)
+
+
+# step 9: revocation takes effect only once confirmed
+
+
+def fund_issuer(chain, issuer_name):
+    w3, issuer = chain["w3"], chain["issuers"][issuer_name]
+    w3.eth.wait_for_transaction_receipt(w3.eth.send_transaction({"from": w3.eth.accounts[0], "to": issuer.address, "value": 10**17}))
+
+
+def send_revoke(chain, issuer_name, credential_hash, wait=True):
+    w3, issuer = chain["w3"], chain["issuers"][issuer_name]
+    if wait:
+        fund_issuer(chain, issuer_name)
+    tx = chain["contract"].functions.revoke(credential_hash).build_transaction(
+        {"from": issuer.address, "nonce": w3.eth.get_transaction_count(issuer.address, "pending"), "chainId": w3.eth.chain_id, "gas": 200_000}
+    )
+    tx_hash = w3.eth.send_raw_transaction(issuer.sign_transaction(tx).raw_transaction)
+    if wait:
+        assert w3.eth.wait_for_transaction_receipt(tx_hash).status == 1
+    return tx_hash
+
+
+def status_of(client, document):
+    return client.post("/credentials/status", json=document)
+
+
+def test_a_revocation_counts_only_once_it_is_mined(admin_client, db_session, chain, student, wallet_credentials):
+    w3 = chain["w3"]
+    safety_credential = wallet_credentials[1]
+    assert status_of(admin_client, safety_credential).json()["status"] == "valid"
+    # gas first, while blocks are still mined straight away
+    fund_issuer(chain, "safety")
+    w3.provider.make_request("evm_setAutomine", [False])
+    try:
+        send_revoke(chain, "safety", safety_credential["credentialHash"], wait=False)
+        # sent but not in any block: the portal and the door still see it as not revoked
+        assert status_of(admin_client, safety_credential).json()["status"] == "valid"
+        view = ChainView(RPC, chain["deployment"])
+        assert view.is_revoked(chain["issuers"]["safety"].address, safety_credential["credentialHash"]) is False
+        w3.provider.make_request("evm_mine", [])
+    finally:
+        w3.provider.make_request("evm_setAutomine", [True])
+    # once mined, both report it
+    body = status_of(admin_client, safety_credential).json()
+    assert (body["status"], body["revoked"]) == ("revoked", True)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    assert_denied(response, "safety training credential has been revoked")
+
+
+def test_the_next_tap_after_a_confirmed_revocation_is_denied(door, db_session, chain, student, wallet_credentials):
+    first, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert first.json()["decision"] == "allow"
+    send_revoke(chain, "permission", wallet_credentials[2]["credentialHash"])
+    second, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert_denied(second, "lab permission credential has been revoked")
+    assert latest_attempt(db_session).door_result == "denied"
+
+
+def test_status_reports_an_inactive_issuer_and_dates(admin_client, chain, student):
+    expired = credential(chain, "enrollment", student.address, valid_from=int(NOW.timestamp()) - 40 * DAY, valid_until=int(NOW.timestamp()) - 1)
+    assert status_of(admin_client, expired).json()["status"] == "expired"
+    later = credential(chain, "enrollment", student.address, valid_from=int(NOW.timestamp()) + DAY, valid_until=int(NOW.timestamp()) + 2 * DAY)
+    assert status_of(admin_client, later).json()["status"] == "not yet valid"
+    stranger = credential(chain, "enrollment", student.address, signer=Account.create())
+    assert status_of(admin_client, stranger).json()["status"] == "issuer inactive"
+
+
+def test_status_refuses_a_credential_for_another_deployment(admin_client, chain, student):
+    old = credential(chain, "enrollment", student.address, domain=dict(chain["domain"], salt="0x" + "a5" * 32))
+    assert status_of(admin_client, old).json()["status"] == "invalid"
+
+
+def test_status_is_unknown_when_the_chain_is_down(admin_client, chain, wallet_credentials):
+    def down():
+        raise ChainUnavailable("node stopped")
+
+    app.dependency_overrides[chain_opener] = lambda: down
+    response = status_of(admin_client, wallet_credentials[0])
+    assert response.status_code == 503
+    assert response.json()["status"] == "unknown"
+
+
+def test_status_is_for_signed_in_staff_only(door, wallet_credentials):
+    assert status_of(door, wallet_credentials[0]).status_code == 401
+
+
+def test_status_refuses_a_body_that_is_not_a_credential(admin_client):
+    assert admin_client.post("/credentials/status", json=[1, 2]).status_code == 422
+    assert admin_client.post("/credentials/status", json={"format": "something"}).json()["status"] == "invalid"

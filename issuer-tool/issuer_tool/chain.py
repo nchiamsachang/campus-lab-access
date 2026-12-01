@@ -36,6 +36,23 @@ ABI = [
         "inputs": [],
         "outputs": [{"name": "", "type": "string"}],
     },
+    {
+        "type": "function",
+        "name": "revoke",
+        "stateMutability": "nonpayable",
+        "inputs": [{"name": "credentialHash", "type": "bytes32"}],
+        "outputs": [],
+    },
+    {
+        "type": "event",
+        "name": "CredentialRevoked",
+        "anonymous": False,
+        "inputs": [
+            {"name": "issuer", "type": "address", "indexed": True},
+            {"name": "credentialType", "type": "uint8", "indexed": False},
+            {"name": "credentialHash", "type": "bytes32", "indexed": True},
+        ],
+    },
 ]
 
 LOCAL_HOST = "127.0.0.1"
@@ -173,3 +190,85 @@ def confirm_credential_status(rpc_url: str, deployment: Deployment, issuer: str,
         raise ChainCheckError(f"{issuer} is not an active issuer for this credential type on chain")
     if revoked is not False:
         raise ChainCheckError("this credential has been revoked by its issuer")
+
+
+@dataclass(frozen=True)
+class Revocation:
+    tx_hash: str
+    block: int
+
+
+def revocation_preflight(rpc_url: str, deployment: Deployment, issuer: str, type_id: int, credential_hash: str) -> None:
+    """everything that must hold before a password is asked for or a transaction is sent."""
+    confirm_issuer_authorized(rpc_url, deployment, issuer, type_id)
+
+    def read():
+        contract, snapshot = _contract(rpc_url, deployment)
+        w3 = contract.w3
+        revoked = contract.functions.isRevoked(issuer, credential_hash).call(block_identifier=snapshot[0])
+        balance = w3.eth.get_balance(issuer, block_identifier=snapshot[0])
+        waiting = w3.eth.get_transaction_count(issuer, "pending") - w3.eth.get_transaction_count(issuer, "latest")
+        _same_chain(contract, snapshot)
+        return revoked, balance, waiting
+
+    revoked, balance, waiting = _checked(rpc_url, read)
+    if revoked is not False:
+        raise ChainCheckError("this credential is already revoked")
+    if waiting > 0:
+        # a second send would only fail once both are mined
+        raise ChainCheckError("an earlier transaction from this issuer key is still waiting to be mined, check again later")
+    if balance == 0:
+        raise ChainCheckError("the issuer key has no local ETH for gas, run npm run register-issuers:local in contracts/")
+
+
+def send_revocation(rpc_url: str, deployment: Deployment, account, issuer: str, credential_hash: str, wait: float = 30.0) -> Revocation:
+    """send revoke from the credential's own issuer key and return only once the chain confirms it."""
+    from web3.exceptions import TimeExhausted
+    from web3.logs import DISCARD
+
+    if account.address != issuer:
+        # the unlocked key must be the credential's issuer, or the revoke would change nothing for it
+        raise ChainCheckError(f"the unlocked key is {account.address}, not the credential's issuer {issuer}, nothing was sent")
+    contract, _ = _checked(rpc_url, lambda: _contract(rpc_url, deployment))
+    w3 = contract.w3
+    try:
+        tx = contract.functions.revoke(credential_hash).build_transaction({
+            "from": account.address,
+            "nonce": w3.eth.get_transaction_count(account.address, "pending"),
+            "chainId": deployment.chain_id,
+        })
+        tx_hash = w3.eth.send_raw_transaction(account.sign_transaction(tx).raw_transaction)
+    except Exception as error:
+        raise ChainCheckError(f"the revocation could not be sent ({type(error).__name__}), nothing was revoked") from None
+    shown = "0x" + bytes(tx_hash).hex()
+
+    def confirm():
+        try:
+            receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=wait)
+        except TimeExhausted:
+            # sent but not mined yet, so nothing is claimed
+            raise ChainCheckError(f"revocation sent as {shown} but not confirmed yet, check again later") from None
+        if receipt.status != 1:
+            raise ChainCheckError(f"revocation transaction {shown} failed")
+        events = contract.events.CredentialRevoked().process_receipt(receipt, errors=DISCARD)
+        matching = [
+            e for e in events
+            if e["address"] == deployment.address
+            and e["args"]["issuer"] == issuer
+            and "0x" + bytes(e["args"]["credentialHash"]).hex() == credential_hash
+        ]
+        if not matching:
+            raise ChainCheckError(f"revocation transaction {shown} did not emit the expected event")
+        # read the state in the block that mined it, and make sure that block is still the same one
+        if contract.functions.isRevoked(issuer, credential_hash).call(block_identifier=receipt.blockNumber) is not True:
+            raise ChainCheckError(f"revocation transaction {shown} did not change the state")
+        if bytes(w3.eth.get_block(receipt.blockNumber)["hash"]) != bytes(receipt.blockHash):
+            raise ChainCheckError(f"the chain changed while confirming {shown}, check again later")
+        return Revocation(tx_hash=shown, block=receipt.blockNumber)
+
+    try:
+        return confirm()
+    except ChainCheckError:
+        raise
+    except Exception as error:
+        raise ChainCheckError(f"revocation {shown} was sent but could not be confirmed ({type(error).__name__}), check again later") from None

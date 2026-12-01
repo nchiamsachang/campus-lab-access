@@ -12,6 +12,7 @@ from issuer_tool.credentials import DAY, CredentialError, load_credential
 from issuer_tool.files import FileProtectionError
 from issuer_tool.issue import issue
 from issuer_tool.issuers import BY_CREDENTIAL_TYPE, BY_PRIMARY_TYPE, ISSUERS
+from issuer_tool.revoke import revoke
 from issuer_tool.verify import verify_credential
 from issuer_tool.keystore import MIN_PASSWORD_LENGTH, KeystoreError, create_keystore, keystore_path, write_addresses_file
 
@@ -97,6 +98,22 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def cmd_revoke(args) -> int:
+    document = load_credential(args.file)
+    label = BY_PRIMARY_TYPE.get(document.get("primaryType"))
+    credential_type, revocation = revoke(
+        keys_dir=KEYS_DIR,
+        document=document,
+        get_password=lambda: getpass.getpass(f"password for the {label.label if label else 'issuer'} key: "),
+        deployment=load_deployment(args.deployment),
+        rpc_url=args.rpc,
+        wait=args.wait,
+    )
+    print(f"revoked {credential_type} credential {document['credentialHash']}")
+    print(f"confirmed in block {revocation.block}, transaction {revocation.tx_hash}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m issuer_tool", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -121,6 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rpc", default=DEFAULT_RPC)
     p.add_argument("--deployment", type=Path, default=DEPLOYMENT_FILE)
     p.set_defaults(run=cmd_issue)
+
+    p = sub.add_parser("revoke", help="revoke a credential this machine's issuer signed, on chain")
+    p.add_argument("file", type=Path)
+    p.add_argument("--wait", type=float, default=30.0, help="seconds to wait for confirmation")
+    p.add_argument("--rpc", default=DEFAULT_RPC)
+    p.add_argument("--deployment", type=Path, default=DEPLOYMENT_FILE)
+    p.set_defaults(run=cmd_revoke)
 
     p = sub.add_parser("verify", help="check a saved credential's signature, validity, issuer and revocation")
     p.add_argument("file", type=Path)

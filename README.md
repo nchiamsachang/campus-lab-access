@@ -76,9 +76,10 @@ Each demo session:
 .venv\Scripts\python.exe -m issuer_tool issue safety-training --holder <wallet address> --student-id TEST-0001 --days 180 --training general-lab-safety
 .venv\Scripts\python.exe -m issuer_tool issue lab-permission --holder <wallet address> --student-id TEST-0001 --days 90 --lab lab-101 --role student
 .venv\Scripts\python.exe -m issuer_tool verify credentials\<file printed by issue>.json
+.venv\Scripts\python.exe -m issuer_tool revoke credentials\<file printed by issue>.json
 ```
 
-Credentials are saved in `issuer-tool/credentials/` (never committed). `verify` needs the node running and passes only if the signature is valid for this chain and contract, the credential is within its dates, and the chain says its issuer is active and has not revoked it.
+`revoke` **prompts (hidden) for that issuer's password** only after the chain confirms the credential is this machine's issuer's and not yet revoked, then reports success only once the revocation is mined; the next tap is denied. `register-issuers:local` gives the issuer keys local test ETH for this. Staff can see a credential's state with `POST /credentials/status`. Credentials are saved in `issuer-tool/credentials/` (never committed). `verify` needs the node running and passes only if the signature is valid for this chain and contract, the credential is within its dates, and the chain says its issuer is active and has not revoked it.
 
 **After the node restarts:** all chain state is gone (issuers, hours, revocations). Run `deploy:local` and `register-issuers:local` again and issue fresh credentials. Each deployment gets its own random salt, and a credential only verifies against the deployment whose salt it was signed with, so credentials from a deployment with a different salt are refused, revoked or not, even at the same chain id and contract address. The issuer keys themselves stay valid.
 
@@ -126,4 +127,4 @@ Credential, revocation and access checks are planned, not yet verified. The loca
 
 ## Next step
 
-Roadmap step 9: revocation with the issuer tool, shown in the demo as a denied tap after confirmation.
+Roadmap step 10: the React demo screens on one laptop.

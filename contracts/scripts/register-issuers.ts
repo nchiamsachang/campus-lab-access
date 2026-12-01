@@ -12,6 +12,8 @@ const { ethers } = connection;
 
 const DEPLOYMENT_FILE = "deployments/localhost.json";
 const ADDRESSES_FILE = process.env.ISSUER_ADDRESSES ?? "../issuer-tool/addresses.json";
+// local test ether only, so issuers can pay gas when they revoke
+const FUNDING = ethers.parseEther("1");
 
 type IssuerKey = "enrollment" | "safetyTraining" | "labPermission";
 const ISSUERS: { tool: string; key: IssuerKey; typeId: number }[] = [
@@ -74,6 +76,11 @@ for (const { tool, key, typeId } of ISSUERS) {
     console.log(`${tool}: retired earlier issuer ${old}`);
   }
   deployment.issuers[key] = issuer;
+
+  if ((await ethers.provider.getBalance(issuer)) < FUNDING / 2n) {
+    await (await admin1.sendTransaction({ to: issuer, value: FUNDING })).wait();
+    console.log(`${tool}: funded with ${ethers.formatEther(FUNDING)} local test ETH for revocation gas`);
+  }
 }
 
 await writeFile(DEPLOYMENT_FILE, JSON.stringify(deployment, null, 2) + "\n");
