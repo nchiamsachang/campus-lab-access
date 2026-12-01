@@ -59,3 +59,8 @@ class AccessAttempt(Base):
     decision: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
     audit_hash: Mapped[str | None] = mapped_column(Text)
+    audit_salt: Mapped[str | None] = mapped_column(Text)
+    audit_status: Mapped[str] = mapped_column(Text, server_default="pending")
+    audit_tx_hash: Mapped[str | None] = mapped_column(Text)
+    # the backend's final authorization result, not covered by the audit hash
+    door_result: Mapped[str | None] = mapped_column(Text)

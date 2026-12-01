@@ -94,8 +94,8 @@ def test_challenge_rejects_use_after_expiry(conn):
 
 
 ATTEMPT_SQL = (
-    "INSERT INTO access_attempts (lab_id, wallet_address, decision, reason, audit_hash) "
-    "VALUES ('lab-101', :wallet, :decision, 'test', :audit_hash)"
+    "INSERT INTO access_attempts (lab_id, wallet_address, decision, reason, audit_hash, audit_status) "
+    "VALUES ('lab-101', :wallet, :decision, 'test', :audit_hash, 'failed')"
 )
 
 
@@ -115,3 +115,10 @@ def test_attempt_accepts_valid_row(conn):
 def test_attempt_rejects_invalid_rows(conn, wallet, decision, audit_hash):
     with pytest.raises(IntegrityError):
         insert(conn, ATTEMPT_SQL, wallet=wallet, decision=decision, audit_hash=audit_hash)
+
+
+def test_attempt_needs_a_salt_unless_its_audit_failed(conn):
+    with pytest.raises(IntegrityError):
+        conn.execute(text(
+            "INSERT INTO access_attempts (lab_id, decision, reason, audit_status) VALUES ('lab-101', 'deny', 'test', 'pending')"
+        ))

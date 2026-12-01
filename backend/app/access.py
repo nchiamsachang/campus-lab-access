@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.audit import AuditUnavailable, Recorder, audit_hash, audit_key, new_audit_salt
 from app.chain import ChainUnavailable, ChainView, load_deployment
 from app.challenges import LAB_ID_PATTERN, challenge_still_valid, consume_challenge
 from app.config import get_settings
@@ -61,6 +62,18 @@ def utc_now() -> datetime:
 def chain_opener() -> Callable[[], ChainView]:
     settings = get_settings()
     return lambda: ChainView(settings.chain_rpc_url, load_deployment(settings.deployment_file))
+
+
+def get_recorder(request: Request) -> Recorder | None:
+    """the recorder unlocked at startup, or None, in which case every tap is denied."""
+    account = getattr(request.app.state, "recorder_account", None)
+    if account is None:
+        return None
+    settings = get_settings()
+    try:
+        return Recorder(settings.chain_rpc_url, load_deployment(settings.deployment_file), account)
+    except ChainUnavailable:
+        return None
 
 
 def _text(data: dict, key: str) -> str | None:
@@ -170,7 +183,7 @@ def run_checks(raw: bytes, attempt: Attempt, db: Session, now: datetime, open_ch
         raise Denied("challenge expired during the check")
 
 
-def handle_tap(raw: bytes, db: Session, now: datetime, open_chain) -> JSONResponse:
+def handle_tap(raw: bytes, db: Session, now: datetime, open_chain, recorder: Recorder | None) -> JSONResponse:
     attempt = Attempt()
     try:
         run_checks(raw, attempt, db, now, open_chain)
@@ -190,11 +203,17 @@ def handle_tap(raw: bytes, db: Session, now: datetime, open_chain) -> JSONRespon
             challenge_id=attempt.challenge_id,
             decision=decision,
             reason=reason,
+            attempted_at=now,
+            audit_salt=new_audit_salt(),
+            audit_status="pending",
         )
         db.add(row)
         # take the id before commit, so the answer never needs the database again afterwards
         db.flush()
         attempt_id = row.id
+        row.audit_hash = audit_hash(row)
+        hash_hex = row.audit_hash
+        chain_key = audit_key(row.audit_salt)
         db.commit()
     except Exception:
         try:
@@ -203,7 +222,43 @@ def handle_tap(raw: bytes, db: Session, now: datetime, open_chain) -> JSONRespon
             pass
         # an attempt that cannot be logged never opens the door
         return JSONResponse(status_code=503, content={"decision": "deny", "reason": "attempt could not be logged"})
-    return JSONResponse(content={"decision": decision, "reason": reason, "attempt_id": attempt_id})
+
+    # every attempt, allowed or not, gets its hash on chain
+    tx_hash = None
+    if recorder is None:
+        audit_status = "failed"
+    else:
+        try:
+            tx_hash = recorder.record(chain_key, hash_hex)
+            audit_status = "confirmed"
+        except AuditUnavailable:
+            audit_status = "failed"
+
+    # the final authorization: checks passed, audit confirmed, and the challenge still valid
+    if decision == "allow" and audit_status != "confirmed":
+        decision, reason = "deny", "audit hash could not be recorded on chain, the door stays locked"
+    elif decision == "allow":
+        # a slow audit write must not outlive the 30 second challenge either
+        try:
+            still_valid = challenge_still_valid(db, attempt.challenge_id)
+        except Exception:
+            still_valid = False
+        if not still_valid:
+            decision, reason = "deny", "challenge expired while the audit was recorded, the door stays locked"
+
+    # the result is saved before it is answered; if it cannot be saved the door stays locked
+    try:
+        row.audit_status = audit_status
+        row.audit_tx_hash = tx_hash
+        row.door_result = "unlocked" if decision == "allow" else "denied"
+        db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        decision, reason = "deny", "the final result could not be saved, the door stays locked"
+    return JSONResponse(content={"decision": decision, "reason": reason, "attempt_id": attempt_id, "audit": audit_status})
 
 
 @router.post("/access/check")
@@ -212,7 +267,8 @@ async def access_check(
     db: Session = Depends(get_db),
     now: datetime = Depends(utc_now),
     open_chain: Callable[[], ChainView] = Depends(chain_opener),
+    recorder: Recorder | None = Depends(get_recorder),
 ):
     # the raw body is read here, so even a malformed tap gets an attempt row instead of a 422
     raw = await request.body()
-    return await run_in_threadpool(handle_tap, raw, db, now, open_chain)
+    return await run_in_threadpool(handle_tap, raw, db, now, open_chain, recorder)

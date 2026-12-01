@@ -1,4 +1,10 @@
+import os
+import tempfile
 from pathlib import Path
+
+# the app must never stop at the recorder password prompt during tests
+# a fresh empty folder per run, so the path can never exist
+os.environ["RECORDER_KEYSTORE"] = str(Path(tempfile.mkdtemp(prefix="campus-lab-tests-")) / "no-recorder.json")
 
 import pytest
 from alembic import command

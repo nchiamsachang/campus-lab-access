@@ -9,6 +9,8 @@ keystores/
 *.keystore
 *.keystore.json
 UTC--*
+# machine-specific public address of the backend's recorder key
+backend/recorder-address.json
 
 # Python
 .venv/

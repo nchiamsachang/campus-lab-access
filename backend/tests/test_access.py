@@ -15,7 +15,8 @@ from eth_account.messages import encode_typed_data
 from sqlalchemy import select
 from web3 import Web3
 
-from app.access import chain_opener, utc_now
+from app.access import chain_opener, get_recorder, utc_now
+from app.audit import Recorder, audit_hash, audit_key, read_audit_hash
 from app.chain import ChainUnavailable, ChainView, Deployment
 from app.challenges import create_challenge
 from app.credentials import DOOR_CHALLENGE_TYPES, FORMAT, TYPES, credential_hash, make_domain
@@ -78,12 +79,15 @@ def chain():
         a = w3.eth.accounts
         # throwaway issuer keys that live only in this test run
         issuers = {name: Account.create() for name in ("enrollment", "safety", "permission")}
+        # the backend's recorder key, funded for gas on the local chain
+        recorder = Account.create()
+        w3.eth.wait_for_transaction_receipt(w3.eth.send_transaction({"from": a[0], "to": recorder.address, "value": 10**18}))
         artifact = json.loads(ARTIFACT.read_text(encoding="utf-8"))
         factory = w3.eth.contract(abi=artifact["abi"], bytecode=artifact["bytecode"])
         tx = factory.constructor(
             [a[0], a[1]],
             [issuers["enrollment"].address, issuers["safety"].address, issuers["permission"].address],
-            a[5],
+            recorder.address,
             "0x" + os.urandom(32).hex(),
         ).transact({"from": a[0]})
         contract = w3.eth.contract(address=w3.eth.wait_for_transaction_receipt(tx).contractAddress, abi=artifact["abi"])
@@ -100,7 +104,7 @@ def chain():
 
         salt = "0x" + bytes(contract.functions.deploymentSalt().call()).hex()
         deployment = Deployment(address=contract.address, chain_id=w3.eth.chain_id, salt=salt)
-        yield {"w3": w3, "contract": contract, "issuers": issuers, "deployment": deployment,
+        yield {"w3": w3, "contract": contract, "issuers": issuers, "deployment": deployment, "recorder": recorder,
                "domain": make_domain(deployment.chain_id, deployment.address, salt)}
     finally:
         proc.terminate()
@@ -163,6 +167,7 @@ def wallet_credentials(chain, student):
 def door(client, chain):
     app.dependency_overrides[utc_now] = lambda: NOW
     app.dependency_overrides[chain_opener] = lambda: (lambda: ChainView(RPC, chain["deployment"]))
+    app.dependency_overrides[get_recorder] = lambda: Recorder(RPC, chain["deployment"], chain["recorder"])
     return client
 
 
@@ -508,7 +513,7 @@ def test_unreadable_taps_are_logged_without_a_lab(door, db_session, raw, reason)
     row = latest_attempt(db_session)
     assert (row.decision, row.lab_id, row.identity_verified) == ("deny", None, False)
     # nothing from the request is echoed back
-    assert set(response.json()) == {"decision", "reason", "attempt_id"}
+    assert set(response.json()) == {"decision", "reason", "attempt_id", "audit"}
 
 
 def test_credentials_of_the_wrong_shape_are_logged(door, db_session, chain, student):
@@ -650,7 +655,8 @@ def test_two_simultaneous_taps_on_one_challenge_let_only_one_through(engine, cha
     def run():
         with Session(engine) as session:
             barrier.wait()
-            results.append(json.loads(handle_tap(raw, session, NOW, lambda: ChainView(RPC, chain["deployment"])).body))
+            recorder = Recorder(RPC, chain["deployment"], chain["recorder"])
+            results.append(json.loads(handle_tap(raw, session, NOW, lambda: ChainView(RPC, chain["deployment"]), recorder).body))
 
     threads = [threading.Thread(target=run) for _ in range(2)]
     try:
@@ -661,8 +667,326 @@ def test_two_simultaneous_taps_on_one_challenge_let_only_one_through(engine, cha
         decisions = sorted(r["decision"] for r in results)
         assert decisions == ["allow", "deny"], results
         assert [r["reason"] for r in results if r["decision"] == "deny"] == ["challenge already used"]
+        # the losing tap is audited on chain too
+        assert [r["audit"] for r in results] == ["confirmed", "confirmed"]
     finally:
         with Session(engine) as cleanup:
             cleanup.execute(delete(AccessAttempt).where(AccessAttempt.id.in_([r["attempt_id"] for r in results])))
             cleanup.execute(delete(Challenge).where(Challenge.nonce == nonce))
             cleanup.commit()
+
+
+
+# step 8b: audit hashes on chain
+
+
+def test_an_allowed_tap_is_confirmed_on_chain(door, db_session, chain, student, wallet_credentials):
+    response, _ = tap(door, db_session, chain, student, wallet_credentials)
+    body = response.json()
+    assert (body["decision"], body["audit"]) == ("allow", "confirmed")
+    row = latest_attempt(db_session)
+    assert row.audit_status == "confirmed" and row.audit_tx_hash.startswith("0x")
+    assert row.audit_hash == audit_hash(row)
+    assert read_audit_hash(RPC, chain["deployment"], audit_key(row.audit_salt)) == row.audit_hash
+
+
+def test_a_denied_tap_is_also_audited(door, db_session, chain, student, wallet_credentials):
+    response, _ = tap(door, db_session, chain, student, wallet_credentials, sign=False)
+    assert (response.json()["decision"], response.json()["audit"]) == ("deny", "confirmed")
+    row = latest_attempt(db_session)
+    assert read_audit_hash(RPC, chain["deployment"], audit_key(row.audit_salt)) == row.audit_hash
+
+
+def test_every_attempt_gets_its_own_salt(door, db_session, chain, student, wallet_credentials):
+    tap(door, db_session, chain, student, wallet_credentials, sign=False)
+    first = latest_attempt(db_session).audit_salt
+    tap(door, db_session, chain, student, wallet_credentials, sign=False)
+    assert latest_attempt(db_session).audit_salt != first
+
+
+def test_no_unlocked_recorder_turns_an_allow_into_a_deny(door, db_session, chain, student, wallet_credentials):
+    app.dependency_overrides[get_recorder] = lambda: None
+    response, _ = tap(door, db_session, chain, student, wallet_credentials)
+    body = response.json()
+    assert (body["decision"], body["audit"]) == ("deny", "failed")
+    assert "door stays locked" in body["reason"]
+    row = latest_attempt(db_session)
+    # the row keeps what the checks found, and shows the audit failed
+    assert (row.decision, row.audit_status) == ("allow", "failed")
+
+
+def test_a_key_that_is_not_the_registered_recorder_denies(door, db_session, chain, student, wallet_credentials):
+    w3 = chain["w3"]
+    stranger = Account.create()
+    w3.eth.wait_for_transaction_receipt(w3.eth.send_transaction({"from": w3.eth.accounts[0], "to": stranger.address, "value": 10**17}))
+    app.dependency_overrides[get_recorder] = lambda: Recorder(RPC, chain["deployment"], stranger)
+    response, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert (response.json()["decision"], response.json()["audit"]) == ("deny", "failed")
+
+
+def test_an_unreachable_chain_at_audit_time_denies(door, db_session, chain, student, wallet_credentials):
+    app.dependency_overrides[get_recorder] = lambda: Recorder("http://127.0.0.1:8599", chain["deployment"], chain["recorder"])
+    response, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert (response.json()["decision"], response.json()["audit"]) == ("deny", "failed")
+
+
+def test_an_attempt_id_cannot_be_recorded_twice(chain):
+    recorder = Recorder(RPC, chain["deployment"], chain["recorder"])
+    recorder.record(10**9, "0x" + "11" * 32)
+    from app.audit import AuditUnavailable
+
+    with pytest.raises(AuditUnavailable):
+        recorder.record(10**9, "0x" + "22" * 32)
+    assert read_audit_hash(RPC, chain["deployment"], 10**9) == "0x" + "11" * 32
+
+
+@pytest.fixture
+def admin_client(door, db_session):
+    from app.models import StaffAccount
+    from app.passwords import hash_password
+
+    db_session.add(StaffAccount(username="audit_ada", role="admin", password_hash=hash_password("audit-admin-password")))
+    db_session.commit()
+    assert door.post("/auth/login", json={"username": "audit_ada", "password": "audit-admin-password"}).status_code == 200
+    return door
+
+
+def test_an_untouched_attempt_checks_out_as_intact(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    report = admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()
+    assert report["verdict"] == "intact"
+    assert report["recomputed_hash"] == report["stored_hash"] == report["on_chain_hash"]
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [("reason", "all checks passed, nothing to see"), ("decision", "deny"), ("student_id", "TEST-0002"),
+     ("wallet_address", "0x" + "ab" * 20), ("attempted_at", "2027-01-06T17:00:00Z"), ("lab_id", "lab-202"),
+     ("identity_verified", False), ("challenge_id", None), ("audit_salt", "0x" + "cd" * 32)],
+)
+def test_an_edited_row_is_detected(admin_client, db_session, chain, student, wallet_credentials, monkeypatch, column, value):
+    from sqlalchemy import text
+
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    attempt_id = response.json()["attempt_id"]
+    db_session.execute(text(f"UPDATE access_attempts SET {column} = :v WHERE id = :id"), {"v": value, "id": attempt_id})
+    db_session.expire_all()
+    assert admin_client.get(f"/admin/audit/{attempt_id}").json()["verdict"] == "tampered"
+
+
+def test_an_edited_row_with_a_rewritten_hash_is_detected(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    attempt_id = response.json()["attempt_id"]
+    row = db_session.get(AccessAttempt, attempt_id)
+    # the attacker changes the row and also recomputes the stored hash, but cannot change the chain
+    row.reason = "rewritten"
+    row.audit_hash = audit_hash(row)
+    db_session.commit()
+    report = admin_client.get(f"/admin/audit/{attempt_id}").json()
+    assert report["verdict"] == "tampered"
+    assert report["recomputed_hash"] == report["stored_hash"] != report["on_chain_hash"]
+
+
+def test_an_attempt_that_never_reached_the_chain_is_reported(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    app.dependency_overrides[get_recorder] = lambda: None
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    assert admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()["verdict"] == "not on chain"
+
+
+def test_the_audit_check_is_for_admins_only(door, db_session):
+    assert door.get("/admin/audit/1").status_code == 401
+
+
+def use_test_chain(monkeypatch, chain):
+    # the admin endpoint reads the deployment from settings, so point it at the test chain
+    import app.audit_admin as audit_admin
+
+    monkeypatch.setattr(audit_admin, "load_deployment", lambda path: chain["deployment"])
+    monkeypatch.setenv("CHAIN_RPC_URL", RPC)
+
+
+
+def test_the_report_says_whether_the_door_opened(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    allowed, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    denied, _ = tap(admin_client, db_session, chain, student, wallet_credentials, sign=False)
+    assert admin_client.get(f"/admin/audit/{allowed.json()['attempt_id']}").json()["door_opened"] is True
+    assert admin_client.get(f"/admin/audit/{denied.json()['attempt_id']}").json()["door_opened"] is False
+
+
+def test_a_row_claiming_a_confirmed_audit_that_is_not_on_chain_is_tampered(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    app.dependency_overrides[get_recorder] = lambda: None
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    row = db_session.get(AccessAttempt, response.json()["attempt_id"])
+    row.audit_status = "confirmed"
+    db_session.commit()
+    report = admin_client.get(f"/admin/audit/{row.id}").json()
+    assert (report["verdict"], report["door_opened"]) == ("tampered", False)
+
+
+def test_the_chain_being_down_is_reported_as_such(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    monkeypatch.setenv("CHAIN_RPC_URL", "http://127.0.0.1:8599")
+    assert admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()["verdict"] == "chain unavailable"
+
+
+def test_the_sweep_finds_a_deleted_row(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    kept, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    gone, _ = tap(admin_client, db_session, chain, student, wallet_credentials, sign=False)
+    gone_row = db_session.get(AccessAttempt, gone.json()["attempt_id"])
+    gone_key = hex(audit_key(gone_row.audit_salt))
+    report = admin_client.get("/admin/audit").json()
+    assert kept.json()["attempt_id"] in report["intact"] and gone_key not in report["chain_entries_without_a_row"]
+    db_session.delete(gone_row)
+    db_session.commit()
+    report = admin_client.get("/admin/audit").json()
+    assert gone_key in report["chain_entries_without_a_row"]
+    assert report["clean"] is False
+
+
+def test_the_sweep_lists_tampered_rows(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    row = db_session.get(AccessAttempt, response.json()["attempt_id"])
+    row.reason = "edited"
+    db_session.commit()
+    assert row.id in admin_client.get("/admin/audit").json()["tampered"]
+
+
+def test_a_failed_final_save_denies_and_reports_the_outcome_as_unknown(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    real_commit = db_session.commit
+    calls = []
+
+    def commit_then_fail():
+        calls.append(True)
+        # the first commit logs the attempt, the second would save the final result
+        if len(calls) == 2:
+            raise RuntimeError("database dropped")
+        return real_commit()
+
+    # the challenge is made first, so only the endpoint's own commits are counted
+    nonce = create_challenge(db_session, LAB).nonce
+    monkeypatch.setattr(db_session, "commit", commit_then_fail)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials, nonce=nonce)
+    monkeypatch.setattr(db_session, "commit", real_commit)
+    body = response.json()
+    assert body["decision"] == "deny" and "could not be saved" in body["reason"]
+    row = latest_attempt(db_session)
+    assert (row.audit_status, row.door_result) == ("pending", None)
+    # the hash did reach the chain, yet no final result was saved, so nothing is claimed
+    report = admin_client.get(f"/admin/audit/{row.id}").json()
+    assert (report["verdict"], report["outcome"], report["door_opened"]) == ("intact", "unknown", None)
+
+    # reconciling or editing the audit status afterwards never turns this into an unlock
+    row.audit_status = "confirmed"
+    db_session.commit()
+    report = admin_client.get(f"/admin/audit/{row.id}").json()
+    assert (report["outcome"], report["door_opened"]) == ("unknown", None)
+    assert row.id in admin_client.get("/admin/audit").json()["outcome_unknown"]
+
+
+def test_a_challenge_that_expires_during_the_audit_keeps_the_door_locked(door, db_session, chain, student, wallet_credentials, monkeypatch):
+    import app.access as access_module
+
+    answers = iter([True, False])
+    monkeypatch.setattr(access_module, "challenge_still_valid", lambda db, challenge_id: next(answers))
+    response, _ = tap(door, db_session, chain, student, wallet_credentials)
+    body = response.json()
+    assert (body["decision"], body["audit"]) == ("deny", "confirmed")
+    assert "expired while the audit was recorded" in body["reason"]
+    # checks passed and the audit is confirmed and intact, yet the saved result is denied
+    row = latest_attempt(db_session)
+    assert (row.decision, row.audit_status, row.door_result) == ("allow", "confirmed", "denied")
+
+
+def test_a_hash_that_does_not_read_back_is_refused(chain, monkeypatch):
+    import app.audit as audit_module
+    from app.audit import AuditUnavailable
+
+    real_contract = audit_module._contract
+
+    def contract_with_wrong_readback(*args, **kwargs):
+        w3, contract = real_contract(*args, **kwargs)
+
+        class Functions:
+            def __getattr__(self, name):
+                if name == "auditHashOf":
+                    return lambda key: type("Call", (), {"call": lambda self: bytes(32)})()
+                return getattr(contract.functions, name)
+
+        class Proxy:
+            functions = Functions()
+
+        return w3, Proxy()
+
+    monkeypatch.setattr(audit_module, "_contract", contract_with_wrong_readback)
+    with pytest.raises(AuditUnavailable, match="does not match"):
+        Recorder(RPC, chain["deployment"], chain["recorder"]).record(10**10, "0x" + "33" * 32)
+
+
+def test_database_ids_restarting_do_not_collide_on_chain(door, db_session, chain, student, wallet_credentials):
+    from sqlalchemy import text
+
+    first, _ = tap(door, db_session, chain, student, wallet_credentials, sign=False)
+    reused_id = first.json()["attempt_id"]
+    # as after a database reset: the row is gone and its id comes round again
+    db_session.execute(text("DELETE FROM access_attempts WHERE id = :id"), {"id": reused_id})
+    db_session.execute(text(f"ALTER TABLE access_attempts ALTER COLUMN id RESTART WITH {reused_id}"))
+    second, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert second.json()["attempt_id"] == reused_id
+    assert (second.json()["decision"], second.json()["audit"]) == ("allow", "confirmed")
+
+
+
+def test_an_audit_confirmed_after_expiry_is_reported_as_denied(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    import app.access as access_module
+
+    use_test_chain(monkeypatch, chain)
+    answers = iter([True, False])
+    monkeypatch.setattr(access_module, "challenge_still_valid", lambda db, challenge_id: next(answers))
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    report = admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()
+    assert (report["verdict"], report["audit_status"], report["outcome"], report["door_opened"]) == ("intact", "confirmed", "denied", False)
+
+
+def test_the_saved_result_matches_every_answer(door, db_session, chain, student, wallet_credentials):
+    allowed, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert (allowed.json()["decision"], latest_attempt(db_session).door_result) == ("allow", "unlocked")
+    denied, _ = tap(door, db_session, chain, student, wallet_credentials, sign=False)
+    assert (denied.json()["decision"], latest_attempt(db_session).door_result) == ("deny", "denied")
+    app.dependency_overrides[get_recorder] = lambda: None
+    no_audit, _ = tap(door, db_session, chain, student, wallet_credentials)
+    assert (no_audit.json()["decision"], latest_attempt(db_session).door_result) == ("deny", "denied")
+
+
+@pytest.mark.parametrize("case", ["checks-denied", "audit-failed"])
+def test_editing_the_saved_result_to_unlocked_is_reported_inconsistent(admin_client, db_session, chain, student, wallet_credentials, monkeypatch, case):
+    use_test_chain(monkeypatch, chain)
+    if case == "audit-failed":
+        app.dependency_overrides[get_recorder] = lambda: None
+        response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    else:
+        response, _ = tap(admin_client, db_session, chain, student, wallet_credentials, sign=False)
+    row = db_session.get(AccessAttempt, response.json()["attempt_id"])
+    row.door_result = "unlocked"
+    db_session.commit()
+    report = admin_client.get(f"/admin/audit/{row.id}").json()
+    assert (report["outcome"], report["door_opened"]) == ("inconsistent", False)
+    sweep = admin_client.get("/admin/audit").json()
+    assert row.id in sweep["outcome_inconsistent"] and sweep["clean"] is False
+
+
+def test_an_unlock_cannot_be_confirmed_while_the_chain_is_down(admin_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(admin_client, db_session, chain, student, wallet_credentials)
+    monkeypatch.setenv("CHAIN_RPC_URL", "http://127.0.0.1:8599")
+    report = admin_client.get(f"/admin/audit/{response.json()['attempt_id']}").json()
+    assert (report["verdict"], report["outcome"], report["door_opened"]) == ("chain unavailable", "unverified", None)
