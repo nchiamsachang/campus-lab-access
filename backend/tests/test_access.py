@@ -1110,3 +1110,85 @@ def test_the_deployment_domain_is_refused_for_a_stale_deployment_file(door, chai
     stale = Deployment(address=chain["deployment"].address, chain_id=chain["deployment"].chain_id, salt="0x" + "a5" * 32)
     app.dependency_overrides[chain_opener] = lambda: (lambda: ChainView(RPC, stale))
     assert door.get("/deployment").status_code == 503
+
+
+# step 10b: the staff activity log
+
+
+@pytest.fixture
+def issuer_client(door, db_session):
+    from app.models import StaffAccount
+    from app.passwords import hash_password
+
+    db_session.add(StaffAccount(username="log_ivy", role="issuer", issuer_type="safety_training", password_hash=hash_password("log-issuer-password")))
+    db_session.commit()
+    assert door.post("/auth/login", json={"username": "log_ivy", "password": "log-issuer-password"}).status_code == 200
+    return door
+
+
+def test_the_activity_log_needs_a_staff_session(door):
+    assert door.get("/staff/attempts").status_code == 401
+
+
+def test_the_activity_log_shows_outcomes_checked_against_the_chain(issuer_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    allowed, _ = tap(issuer_client, db_session, chain, student, wallet_credentials)
+    denied, _ = tap(issuer_client, db_session, chain, student, wallet_credentials, sign=False)
+    body = issuer_client.get("/staff/attempts").json()
+    assert body["chain_checked"] is True
+    rows = {r["id"]: r for r in body["attempts"]}
+    a, d = rows[allowed.json()["attempt_id"]], rows[denied.json()["attempt_id"]]
+    assert (a["outcome"], a["door_opened"], a["audit_status"], a["verdict"]) == ("unlocked", True, "confirmed", "intact")
+    assert (d["outcome"], d["door_opened"], d["reason"]) == ("denied", False, "no challenge signature, a test id alone never opens the door")
+    # newest first
+    assert body["attempts"][0]["id"] == denied.json()["attempt_id"]
+
+
+def test_the_activity_log_never_shows_an_unverified_unlock(issuer_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    allowed, _ = tap(issuer_client, db_session, chain, student, wallet_credentials)
+    monkeypatch.setenv("CHAIN_RPC_URL", "http://127.0.0.1:8599")
+    body = issuer_client.get("/staff/attempts").json()
+    row = next(r for r in body["attempts"] if r["id"] == allowed.json()["attempt_id"])
+    assert body["chain_checked"] is False
+    assert (row["outcome"], row["door_opened"]) == ("unverified", None)
+
+
+def test_the_activity_log_flags_an_edited_unlock(issuer_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    denied, _ = tap(issuer_client, db_session, chain, student, wallet_credentials, sign=False)
+    row = db_session.get(AccessAttempt, denied.json()["attempt_id"])
+    row.door_result = "unlocked"
+    db_session.commit()
+    shown = next(r for r in issuer_client.get("/staff/attempts").json()["attempts"] if r["id"] == row.id)
+    assert (shown["outcome"], shown["door_opened"]) == ("inconsistent", False)
+
+
+def test_the_activity_log_limit_is_bounded(issuer_client):
+    assert issuer_client.get("/staff/attempts?limit=0").status_code == 422
+    assert issuer_client.get("/staff/attempts?limit=201").status_code == 422
+
+
+def test_an_issuer_cannot_use_the_admin_audit_endpoints(issuer_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    response, _ = tap(issuer_client, db_session, chain, student, wallet_credentials)
+    single = issuer_client.get(f"/admin/audit/{response.json()['attempt_id']}")
+    assert (single.status_code, single.json()["detail"]) == (403, "admins only")
+    assert issuer_client.get("/admin/audit").status_code == 403
+
+
+def test_the_activity_log_is_refused_after_logout(issuer_client):
+    assert issuer_client.get("/staff/attempts").status_code == 200
+    assert issuer_client.post("/auth/logout").status_code == 204
+    assert issuer_client.get("/staff/attempts").status_code == 401
+
+
+def test_the_activity_log_shows_a_row_with_no_saved_result_as_unknown(issuer_client, db_session, chain, student, wallet_credentials, monkeypatch):
+    use_test_chain(monkeypatch, chain)
+    allowed, _ = tap(issuer_client, db_session, chain, student, wallet_credentials)
+    row = db_session.get(AccessAttempt, allowed.json()["attempt_id"])
+    row.door_result = None
+    db_session.commit()
+    shown = next(r for r in issuer_client.get("/staff/attempts").json()["attempts"] if r["id"] == row.id)
+    # the raw decision stays allow, the door state does not
+    assert (shown["decision"], shown["outcome"], shown["door_opened"]) == ("allow", "unknown", None)

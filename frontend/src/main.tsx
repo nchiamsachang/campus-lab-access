@@ -1,7 +1,7 @@
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
-import App from "./App";
+import Root from "./Root";
 import "./styles.css";
 
 // if anything breaks while rendering, show a locked door instead of a blank page
@@ -23,7 +23,7 @@ class LockedOnError extends Component<{ children: ReactNode }, { failed: boolean
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <LockedOnError>
-      <App />
+      <Root />
     </LockedOnError>
   </StrictMode>,
 );

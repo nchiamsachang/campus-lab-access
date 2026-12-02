@@ -171,3 +171,66 @@ button.tap {
 .details dd {
   margin: 0;
 }
+
+[hidden] {
+  display: none !important;
+}
+
+.switch {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 16px 16px 0;
+  display: flex;
+  gap: 8px;
+}
+
+.stack {
+  display: grid;
+  gap: 10px;
+}
+
+input[type="text"],
+input[type="password"] {
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.panel.wide {
+  grid-column: 1 / -1;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+td.outcome.unlocked {
+  color: var(--open);
+  font-weight: 700;
+}
+
+td.outcome.denied,
+td.outcome.inconsistent {
+  color: var(--closed);
+}
+
+td.outcome.unknown,
+td.outcome.unverified {
+  color: var(--muted);
+  font-style: italic;
+}

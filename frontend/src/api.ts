@@ -47,6 +47,155 @@ function accessAnswer(ok: boolean, status: number, body: any): TapResult {
   return body as TapResult;
 }
 
+export interface StaffUser {
+  username: string;
+  role: string;
+  issuer_type: string | null;
+}
+
+// unreadable is only made here, for an outcome the backend never sends
+export type Outcome = "unlocked" | "denied" | "unknown" | "unverified" | "inconsistent" | "unreadable";
+
+export interface Attempt {
+  id: number;
+  attempted_at: string;
+  lab_id: string | null;
+  student_id: string | null;
+  wallet: string | null;
+  decision: string;
+  reason: string;
+  audit_status: string;
+  verdict: string;
+  outcome: Outcome;
+  door_opened: boolean | null;
+}
+
+export interface AttemptLog {
+  chain_checked: boolean;
+  attempts: Attempt[];
+}
+
+export interface AuditCheck {
+  attempt_id: number;
+  verdict: string;
+  audit_status: string;
+  outcome: Outcome;
+  door_opened: boolean | null;
+  note: string | null;
+  recomputed_hash: string | null;
+  stored_hash: string | null;
+  on_chain_hash: string | null;
+}
+
+export type Failure = {
+  kind: "signed-out" | "forbidden" | "not-found" | "unavailable" | "failed";
+  message: string;
+};
+export type StaffResult<T> = { kind: "ok"; value: T } | Failure;
+
+const OUTCOMES: readonly string[] = ["unlocked", "denied", "unknown", "unverified", "inconsistent"];
+
+/** the door state from the outcome fields only, where unlocked needs door_opened true and anything unrecognized is unreadable. */
+function doorState(outcome: unknown, doorOpened: unknown): { outcome: Outcome; door_opened: boolean | null } {
+  const unknown = { outcome: "unreadable" as const, door_opened: null };
+  if (typeof outcome !== "string" || !OUTCOMES.includes(outcome)) return unknown;
+  const flag = typeof doorOpened === "boolean" ? doorOpened : null;
+  // an unlock needs door_opened true, and no other outcome may claim the door opened
+  if (outcome === "unlocked" ? flag !== true : flag === true) return unknown;
+  return { outcome: outcome as Outcome, door_opened: flag };
+}
+
+const text = (value: unknown): value is string => typeof value === "string";
+const textOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
+
+function parseAttempt(row: any): Attempt | null {
+  if (!row || typeof row.id !== "number" || !text(row.attempted_at) || !text(row.decision) || !text(row.reason)) return null;
+  if (!text(row.audit_status) || !text(row.verdict)) return null;
+  if (!textOrNull(row.lab_id) || !textOrNull(row.student_id) || !textOrNull(row.wallet)) return null;
+  return {
+    id: row.id,
+    attempted_at: row.attempted_at,
+    lab_id: row.lab_id,
+    student_id: row.student_id,
+    wallet: row.wallet,
+    decision: row.decision,
+    reason: row.reason,
+    audit_status: row.audit_status,
+    verdict: row.verdict,
+    ...doorState(row.outcome, row.door_opened),
+  };
+}
+
+function parseAuditCheck(body: any): AuditCheck | null {
+  if (!body || typeof body.attempt_id !== "number" || !text(body.verdict) || !text(body.audit_status)) return null;
+  const hashes = [body.recomputed_hash, body.stored_hash, body.on_chain_hash];
+  if (!textOrNull(body.note) || !hashes.every(textOrNull)) return null;
+  return {
+    attempt_id: body.attempt_id,
+    verdict: body.verdict,
+    audit_status: body.audit_status,
+    note: body.note,
+    recomputed_hash: body.recomputed_hash,
+    stored_hash: body.stored_hash,
+    on_chain_hash: body.on_chain_hash,
+    ...doorState(body.outcome, body.door_opened),
+  };
+}
+
+/** one staff request that tells signed out, forbidden, missing and unreachable apart and treats an answer it cannot read as an error. */
+async function staffCall<T>(
+  path: string,
+  init: RequestInit | undefined,
+  parse: (body: any) => T | null,
+  base: string,
+  messages: { forbidden?: string; notFound?: string } = {},
+): Promise<StaffResult<T>> {
+  let answer: Awaited<ReturnType<typeof call>>;
+  try {
+    answer = await call(base, path, init);
+  } catch (error) {
+    return { kind: "unavailable", message: (error as Error).message };
+  }
+  const { ok, status, body } = answer;
+  const detail = typeof body?.detail === "string" ? body.detail : `the backend answered ${status}`;
+  if (status === 401) return { kind: "signed-out", message: detail };
+  if (status === 403) return { kind: "forbidden", message: messages.forbidden ?? detail };
+  if (status === 404) return { kind: "not-found", message: messages.notFound ?? detail };
+  if (status === 502 || status === 503 || status === 504) return { kind: "unavailable", message: detail };
+  if (!ok) return { kind: "failed", message: detail };
+  const value = parse(body);
+  if (value === null) return { kind: "failed", message: `the backend gave no usable answer (${status})` };
+  return { kind: "ok", value };
+}
+
+const parseStaffUser = (body: any): StaffUser | null =>
+  body && text(body.username) && text(body.role) && textOrNull(body.issuer_type ?? null)
+    ? { username: body.username, role: body.role, issuer_type: body.issuer_type ?? null }
+    : null;
+
+/** the password goes to /auth/login only. */
+export const login = (username: string, password: string, base = API_BASE) =>
+  staffCall("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }, parseStaffUser, base);
+
+export const logout = (base = API_BASE) => staffCall("/auth/logout", { method: "POST" }, () => true as const, base);
+
+export const me = (base = API_BASE) => staffCall("/auth/me", undefined, parseStaffUser, base);
+
+export const fetchAttempts = (limit = 50, base = API_BASE) =>
+  staffCall(
+    `/staff/attempts?limit=${limit}`,
+    undefined,
+    (body): AttemptLog | null => {
+      if (!body || typeof body.chain_checked !== "boolean" || !Array.isArray(body.attempts)) return null;
+      const attempts = body.attempts.map(parseAttempt);
+      return attempts.every((a: Attempt | null) => a !== null) ? { chain_checked: body.chain_checked, attempts } : null;
+    },
+    base,
+  );
+
+export const fetchAuditCheck = (attemptId: number, base = API_BASE) =>
+  staffCall(`/admin/audit/${attemptId}`, undefined, parseAuditCheck, base, { forbidden: "admins only", notFound: "no such attempt" });
+
 /** one simulated bearcard tap: a fresh challenge, the wallet's signature, then the access check. */
 export async function tap(wallet: StudentWallet, labId: string, deployment: Deployment, base = API_BASE): Promise<TapResult> {
   const challenge = await call(base, "/challenges", { method: "POST", body: JSON.stringify({ lab_id: labId }) });

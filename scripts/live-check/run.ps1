@@ -73,6 +73,10 @@ try {
     Run $issuerPy @($helpers, "revoke", $work)
     Step "frontend live test: the next tap (expect Access denied, revoked)"
     $env:LIVE_EXPECT_REVOKED = "1"; Run npx.cmd @("vitest", "run", "src/live.test.ts")
+    Step "creating a throwaway admin and issuer staff account"
+    Run $backendPy @($helpers, "make-staff", $work)
+    Step "frontend live test: staff sign-in, history outcomes, admin-only audit check, sign-out"
+    $env:LIVE_ATTEMPT_MARK = $marks[0]; Run npx.cmd @("vitest", "run", "src/staff-live.test.ts")
   } finally { Pop-Location }
   $passed = $true
 } catch {
@@ -83,7 +87,7 @@ try {
   Start-Sleep -Seconds 1
   if ($marks) { & $backendPy $helpers db-clean $work $marks[0] $marks[1] }
   if (Test-Path $deploymentBackup) { Copy-Item $deploymentBackup $deploymentFile -Force } elseif (Test-Path $deploymentFile) { Remove-Item $deploymentFile }
-  Remove-Item Env:RECORDER_ADDRESS_FILE, Env:LIVE_DEMO_DIR, Env:LIVE_EXPECT_REVOKED -ErrorAction SilentlyContinue
+  Remove-Item Env:RECORDER_ADDRESS_FILE, Env:LIVE_DEMO_DIR, Env:LIVE_EXPECT_REVOKED, Env:LIVE_ATTEMPT_MARK -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 

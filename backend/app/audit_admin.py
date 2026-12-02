@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import AuditUnavailable, audit_hash, audit_key, read_audit_hash, read_recorded
-from app.auth import require_admin
+from app.auth import current_staff, require_admin
 from app.chain import ChainUnavailable, load_deployment
 from app.config import get_settings
 from app.db import get_db
@@ -121,3 +121,40 @@ def sweep(
     report["chain_entries_without_a_row"] = [hex(key) for key in recorded if key not in seen]
     report["clean"] = not (report["tampered"] or report["chain_entries_without_a_row"] or report["outcome_inconsistent"])
     return report
+
+
+@router.get("/staff/attempts")
+def activity_log(
+    limit: int = Query(50, ge=1, le=200),
+    _staff: StaffAccount = Depends(current_staff),
+    db: Session = Depends(get_db),
+) -> dict:
+    """the newest attempts for the staff portal, each with its outcome checked against the chain."""
+    settings = get_settings()
+    try:
+        # one read of all audit events, not one chain call per row
+        recorded = read_recorded(settings.chain_rpc_url, load_deployment(settings.deployment_file))
+        chain_checked = True
+    except (AuditUnavailable, ChainUnavailable):
+        recorded, chain_checked = {}, False
+
+    attempts = []
+    for row in db.scalars(select(AccessAttempt).order_by(AccessAttempt.id.desc()).limit(limit)):
+        key = audit_key(row.audit_salt) if row.audit_salt else None
+        verdict = verdict_for(row, recorded.get(key)) if chain_checked else "chain unavailable"
+        result = outcome(row, verdict)
+        attempts.append({
+            "id": row.id,
+            "attempted_at": row.attempted_at.isoformat(),
+            "lab_id": row.lab_id,
+            "student_id": row.student_id,
+            "wallet": row.wallet_address,
+            "identity_verified": row.identity_verified,
+            "decision": row.decision,
+            "reason": row.reason,
+            "audit_status": row.audit_status,
+            "verdict": verdict,
+            "outcome": result,
+            "door_opened": door_opened(result),
+        })
+    return {"chain_checked": chain_checked, "attempts": attempts}

@@ -1,7 +1,7 @@
 """helpers for run.ps1, the live check. everything is fictional and throwaway, kept in the run's temp folder.
 
 each subcommand runs in the venv that has what it needs:
-  backend venv:      db-mark, db-clean, make-recorder, serve
+  backend venv:      db-mark, db-clean, make-recorder, make-staff, serve
   issuer-tool venv:  issue, revoke
 """
 
@@ -39,17 +39,44 @@ def db_mark(_work: Path) -> None:
 
 def db_clean(_work: Path, attempts: str, challenges: str) -> None:
     backend_path()
-    from sqlalchemy import delete
+    from sqlalchemy import delete, select
     from sqlalchemy.orm import Session
 
     from app.db import get_engine
-    from app.models import AccessAttempt, Challenge
+    from app.models import AccessAttempt, Challenge, StaffAccount, StaffSession
 
+    staff_file = _work / "staff.json"
+    usernames = [entry["username"] for entry in json.loads(staff_file.read_text(encoding="utf-8")).values()] if staff_file.exists() else []
     with Session(get_engine()) as s:
         a = s.execute(delete(AccessAttempt).where(AccessAttempt.id > int(attempts))).rowcount
         c = s.execute(delete(Challenge).where(Challenge.id > int(challenges))).rowcount
+        ids = select(StaffAccount.id).where(StaffAccount.username.in_(usernames))
+        s.execute(delete(StaffSession).where(StaffSession.staff_id.in_(ids)))
+        st = s.execute(delete(StaffAccount).where(StaffAccount.username.in_(usernames))).rowcount
         s.commit()
-    print(f"removed {a} attempts and {c} challenges added by this run")
+    print(f"removed {a} attempts, {c} challenges and {st} staff accounts added by this run")
+
+
+def make_staff(work: Path) -> None:
+    """a throwaway admin and issuer with random names and passwords, kept in the run's temp folder."""
+    backend_path()
+    from sqlalchemy.orm import Session
+
+    from app.db import get_engine
+    from app.models import StaffAccount
+    from app.passwords import hash_password
+
+    tag = secrets.token_hex(4)
+    staff = {
+        "admin": {"username": f"live_admin_{tag}", "password": secrets.token_urlsafe(18), "role": "admin", "issuer_type": None},
+        "issuer": {"username": f"live_issuer_{tag}", "password": secrets.token_urlsafe(18), "role": "issuer", "issuer_type": "safety_training"},
+    }
+    # written first, so cleanup finds the names even if the insert fails part way
+    (work / "staff.json").write_text(json.dumps(staff), encoding="utf-8")
+    with Session(get_engine()) as s:
+        for entry in staff.values():
+            s.add(StaffAccount(username=entry["username"], password_hash=hash_password(entry["password"]), role=entry["role"], issuer_type=entry["issuer_type"]))
+        s.commit()
 
 
 def make_recorder(work: Path) -> None:
@@ -132,7 +159,7 @@ def revoke(work: Path) -> None:
         raise SystemExit("the revocation was not confirmed")
 
 
-COMMANDS = {"db-mark": db_mark, "db-clean": db_clean, "make-recorder": make_recorder, "serve": serve, "issue": issue, "revoke": revoke}
+COMMANDS = {"db-mark": db_mark, "db-clean": db_clean, "make-recorder": make_recorder, "make-staff": make_staff, "serve": serve, "issue": issue, "revoke": revoke}
 
 if __name__ == "__main__":
     COMMANDS[sys.argv[1]](Path(sys.argv[2]), *sys.argv[3:])

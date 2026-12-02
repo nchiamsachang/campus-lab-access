@@ -204,10 +204,18 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   another wallet, test ID or deployment are refused; nothing is written to browser
   storage; a live tap through the real backend unlocks with valid credentials and is
   denied after a revocation.
-- [ ] 10b. Staff portal: sign-in, activity log with audit status and the door outcome
-  (staff only), credential status, and the admin audit check.
+- [ ] 10b. Staff portal: sign-in and sign-out, activity log with audit status and the
+  door outcome (staff only), and the admin audit check.
   Verify: each screen works against the local backend and chain, and staff-only data
   never appears without a session.
+  Progress 2026-12-02: built (`StaffPortal.tsx`, `Root.tsx` view switch, staff-only
+  `GET /staff/attempts`). 182 backend and 64 frontend tests pass, typecheck and build
+  pass; the live check now also signs in a throwaway admin and issuer through the
+  frontend's api code, checks the history outcomes, the admin-only audit routes
+  (an issuer gets 403) and that a signed-out or replayed session is refused. Left
+  open until the screens are checked by eye in a real browser.
+- [ ] 10c. Credential status screen for staff.
+  Verify: it works against the local backend and chain for staff only.
 - [ ] 11. Main demo end to end.
   Verify: allow with valid credentials, revoke training on-chain, wait for
   confirmation, deny the next tap, with matching database rows and confirmed audit hashes.
@@ -220,6 +228,7 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - Real BearCard tap with a card reader, only with UCA approval.
 - Student wallet on a phone, started by an NFC sticker or QR code at the door.
 - A physical lock or relay driven by the door result.
+- Fresh-machine setup: a checked setup script or README section, tried on a clean computer. Not needed while the demo runs on Nathan's laptop.
 
 ## Done
 - 2026-10-28: Step 1. Backend skeleton in `backend/` with GET /health and one passing test; running server answered /health with 200.
