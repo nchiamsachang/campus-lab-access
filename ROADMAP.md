@@ -58,7 +58,8 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   Test keys are generated in the browser and held in memory for the demo session
   only, never in localStorage, sessionStorage, source code, logs or API requests.
   Reloading or resetting the wallet creates a new address, so credentials must be
-  issued again for that address.
+  issued again for that address. The key is visible to anyone with the browser's devtools
+  and to any script on the page, which is acceptable only because it is a fictional demo key.
 - 2026-11-18: Issuers sign with a separate local issuer tool, using a distinct
   generated test key for the department, safety office and faculty sponsor. Issuer
   keys never enter the frontend or the access-verification service. Revocations are
@@ -195,11 +196,18 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
 - [x] 9. Revocation: an issuer revokes a credential on-chain with the issuer tool,
   and the backend and portal report it revoked only after the transaction is confirmed.
   Verify: the next tap after confirmation is denied, and an unreachable chain denies.
-- [ ] 10. React demo screens on one laptop: student selector, "Simulate BearCard
-  Tap" button, simulated wallet with in-memory keys, simulated door (Unlocked or
-  Access denied), activity log with audit-hash confirmation status, and the issuer
-  and admin portal (status only, no keys).
-  Verify: each screen works against the local backend and chain.
+- [x] 10a. React demo screens in `frontend/` (TypeScript, Vite): fictional student selector,
+  simulated wallet per student (keys generated in the browser, held in memory only),
+  importing the issuer tool's credential files into it, "Simulate BearCard Tap", and a
+  simulated door showing Unlocked or Access denied with the reason and audit status.
+  Verify: the wallet's DoorChallenge signatures are accepted by the backend; imports for
+  another wallet, test ID or deployment are refused; nothing is written to browser
+  storage; a live tap through the real backend unlocks with valid credentials and is
+  denied after a revocation.
+- [ ] 10b. Staff portal: sign-in, activity log with audit status and the door outcome
+  (staff only), credential status, and the admin audit check.
+  Verify: each screen works against the local backend and chain, and staff-only data
+  never appears without a session.
 - [ ] 11. Main demo end to end.
   Verify: allow with valid credentials, revoke training on-chain, wait for
   confirmation, deny the next tap, with matching database rows and confirmed audit hashes.
@@ -226,3 +234,4 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - 2026-11-30: Step 8a. `POST /access/check` with an EIP-712 DoorChallenge on the salted domain, verify-only credential copy in the backend, chain reads pinned to one block with an 8 second budget, Chicago hours from the backend clock, and every attempt logged (migration 0003: student_id, identity_verified, nullable lab_id). 117 backend tests pass, six deliberately disabled checks were each caught, an independent review's findings were fixed, and a live run allowed a valid tap and denied a replay, an unsigned tap, an imposter wallet and a malformed body.
 - 2026-11-30: Step 8b. Recorder key from `scripts/create_recorder_key.py`, unlocked once at startup and registered with `npm run register-recorder:local`; every attempt hashed with a private random salt and written on chain under a salt-derived key; the door opens only when the audit is confirmed and the challenge is still valid, and that final result is saved as door_result (migration 0005) before it is answered; `GET /admin/audit/{id}` and the `GET /admin/audit` sweep detect edited, deleted and falsely confirmed rows and report the outcome as unlocked, denied, unknown, unverified or inconsistent (migration 0004 and 0005). 164 backend tests pass; the door gate and the stored-outcome rule were caught when disabled; an independent review's findings were fixed; a live run confirmed audits for every tap and detected a hand-edited row.
 - 2026-11-30: Step 9. `python -m issuer_tool revoke` revokes a credential this machine's issuer signed, checking the deployment, signer, issuer status, earlier revocation, waiting transactions and gas before the password, and reports success only once the event and state are confirmed in a mined block; `register-issuers:local` funds issuer keys; staff-only `POST /credentials/status` reads confirmed chain state. 135 issuer tool and 171 backend tests pass, including a revocation held unmined (still allowed) then mined (denied); an independent review's findings were fixed; a live run allowed a tap, revoked the safety training credential, and denied the next tap.
+- 2026-11-30: Step 10a. `frontend/` with React 19, TypeScript and Vite: fictional student selector, in-memory wallet per student, import of issuer-tool credential files checked with the backend's own type definitions from `GET /deployment`, Simulate BearCard Tap, and a door showing Unlocked or Access denied with the reason and audit status. 18 frontend tests (nothing written to browser storage), backend tests and an independent review's fixes; a live run through the real backend allowed a tap and denied the next after a confirmed revocation. Not checked by eye in a real browser yet.

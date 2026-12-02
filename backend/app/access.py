@@ -15,8 +15,10 @@ from app.challenges import LAB_ID_PATTERN, challenge_still_valid, consume_challe
 from app.config import get_settings
 from app.credentials import (
     BYTES32,
+    DOOR_CHALLENGE_TYPES,
     PATTERNS,
     TYPE_IDS,
+    TYPES,
     CredentialError,
     address,
     make_domain,
@@ -259,6 +261,20 @@ def handle_tap(raw: bytes, db: Session, now: datetime, open_chain, recorder: Rec
             pass
         decision, reason = "deny", "the final result could not be saved, the door stays locked"
     return JSONResponse(content={"decision": decision, "reason": reason, "attempt_id": attempt_id, "audit": audit_status})
+
+
+@router.get("/deployment")
+def deployment_domain(open_chain: Callable[[], ChainView] = Depends(chain_opener)):
+    """the eip-712 domain and type definitions wallets use, checked against the contract first. all public."""
+    try:
+        view = open_chain()
+        view.confirm_unchanged()
+        deployment = view.deployment
+        domain = make_domain(deployment.chain_id, deployment.address, deployment.salt)
+    except (ChainUnavailable, CredentialError):
+        return JSONResponse(status_code=503, content={"detail": "chain unavailable"})
+    # the browser verifies imports with these, never with types read from a credential file
+    return {"domain": domain, "credential_types": TYPES, "type_ids": TYPE_IDS, "door_challenge_types": DOOR_CHALLENGE_TYPES}
 
 
 @router.post("/access/check")

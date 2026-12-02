@@ -1080,3 +1080,33 @@ def test_status_is_for_signed_in_staff_only(door, wallet_credentials):
 def test_status_refuses_a_body_that_is_not_a_credential(admin_client):
     assert admin_client.post("/credentials/status", json=[1, 2]).status_code == 422
     assert admin_client.post("/credentials/status", json={"format": "something"}).json()["status"] == "invalid"
+
+
+# step 10a: the domain the browser wallet signs on
+
+
+def test_the_deployment_domain_is_public_and_matches_the_contract(door, chain):
+    from app.credentials import DOOR_CHALLENGE_TYPES, TYPE_IDS
+
+    response = door.get("/deployment")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["domain"] == chain["domain"]
+    # the browser gets the backend's own definitions, so there is no third copy to drift
+    assert body["credential_types"] == TYPES
+    assert body["type_ids"] == TYPE_IDS
+    assert body["door_challenge_types"] == DOOR_CHALLENGE_TYPES
+
+
+def test_the_deployment_domain_is_unavailable_when_the_chain_is_down(door):
+    def down():
+        raise ChainUnavailable("node stopped")
+
+    app.dependency_overrides[chain_opener] = lambda: down
+    assert door.get("/deployment").status_code == 503
+
+
+def test_the_deployment_domain_is_refused_for_a_stale_deployment_file(door, chain):
+    stale = Deployment(address=chain["deployment"].address, chain_id=chain["deployment"].chain_id, salt="0x" + "a5" * 32)
+    app.dependency_overrides[chain_opener] = lambda: (lambda: ChainView(RPC, stale))
+    assert door.get("/deployment").status_code == 503

@@ -14,8 +14,29 @@ Students need valid enrollment, safety training, and lab permission credentials 
 - Issuer tool in `issuer-tool/`: one encrypted key per issuer (department, safety office, faculty sponsor) and signed EIP-712 credentials for enrollment, safety training and lab permission, saved as local JSON files. It signs only after the chain confirms the issuer is active for that credential type.
 - Door access check: `POST /access/check` takes the lab, fictional test ID, wallet, the wallet's signature over a fresh challenge and the three credentials. It checks every credential against the contract (issuer, revocation, deployment salt), the lab and the role's hours in Chicago time, logs every attempt to PostgreSQL, and denies on any error. A test ID alone never opens the door. Every attempt's hash is written on chain by the backend's recorder key, and the door opens only once that audit is confirmed. Admins can check one attempt with `GET /admin/audit/{id}` or all of them with `GET /admin/audit`, which also finds deleted rows. The hash covers the attempt's id, time, lab, test ID, wallet, verification flag, challenge, check decision, reason and salt; the audit status and the backend's saved final result (door_result) are stored beside it and are not covered by the hash, so the saved result is not independently tamper-evident; the check only flags it when it contradicts the hashed fields. The reported `door_opened` is the simulated authorization outcome taken from that saved result (unknown if none was saved), not proof that a physical door moved.
 - Tests for the health check, the table rules, challenges (expiry, reuse, wrong lab, simultaneous use), and login (right and wrong password, unknown user, expired session, logout, admin-only access, database down).
+- Demo screens in `frontend/` (React, TypeScript): pick a fictional student, import their credentials into an in-memory wallet, press "Simulate BearCard Tap", and the door shows Unlocked or Access denied with the reason and audit status. The staff portal with the activity log comes next (step 10b).
 
-No wallet or screens yet.
+## Run the demo
+
+After the one-time setup in the sections below (venvs, `npm install`, database, `create_recorder_key.py`, `init-keys`), from the repo root in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo\start.ps1
+```
+
+It starts the chain, deploys, registers the issuers and recorder, opens the backend in its own window (**type the recorder password there**) and opens the page. In the page, click Copy address, then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo\issue.ps1
+```
+
+Paste the address and **enter each issuer's password** when asked; it issues the three credentials for TEST-0001 at lab-101 (assistant role, open all hours). Import the three files it lists, then tap. To show a revocation, run the issuer tool's `revoke` command (see Issue credentials) and tap again. When done:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo\stop.ps1
+```
+
+`stop.ps1` closes only the windows `start.ps1` opened. `start.ps1` refuses to run if a chain, backend or dev server is already running; `-UseRunningChain` deploys a new contract on a running chain instead. `-ExecutionPolicy Bypass` applies to that one command only.
 
 ## Run the backend
 
@@ -93,6 +114,28 @@ The backend writes each attempt's hash on chain with its own recorder key. One-t
 
 It **prompts (hidden) twice for a recorder password** and saves an encrypted key in `backend/keys/` (never committed, readable only by your Windows account). Each demo session, after `deploy:local`, run `npm run register-recorder:local` in `contracts/` (no prompts; two admins register the recorder and it gets local test ETH for gas). When the backend starts it **prompts once for the recorder password**. Start the backend from PowerShell or cmd, as one worker process. Without a recorder key every door attempt is denied; a wrong password, a key other accounts can read, or no interactive terminal stops startup.
 
+## Demo screens
+
+Needs Node.js 26 LTS. From `frontend/`, in PowerShell or cmd:
+
+```powershell
+npm install
+npm test
+npm run dev
+```
+
+With the node, contracts, recorder and backend running, open `http://127.0.0.1:5173`. Each student's wallet key exists only in that page: copy its address, issue the three credentials to it with the issuer tool (using that student's `--student-id`), then import the files. Reloading the page or pressing Reset wallet makes a new key, so credentials must be issued again.
+
+## Live check
+
+One command runs the demo flow end to end with throwaway keys and fictional data: a fresh local chain, the backend, issued credentials, an allowed tap, a confirmed revocation and a denied tap, all through the frontend's own wallet code. From the repo root in PowerShell, after the setup above (both venvs, `npm install` in `contracts/` and `frontend/`, the database) and with ports 8545 and 8000 free:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\live-check\run.ps1
+```
+
+`-ExecutionPolicy Bypass` applies to this one run only. It stops only what it started, removes only the database rows it added, restores `contracts/deployments/localhost.json`, and deletes its temp folder.
+
 ## Planned stack
 
 - Frontend: React
@@ -127,4 +170,4 @@ Credential, revocation and access checks are planned, not yet verified. The loca
 
 ## Next step
 
-Roadmap step 10: the React demo screens on one laptop.
+Roadmap step 10b: the staff portal with the activity log, credential status and audit check.
