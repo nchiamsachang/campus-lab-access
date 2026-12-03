@@ -19,6 +19,11 @@ ABI = [
      "inputs": [{"name": "labId", "type": "bytes32"}, {"name": "role", "type": "bytes32"},
                 {"name": "weekday", "type": "uint8"}, {"name": "minuteOfDay", "type": "uint16"}],
      "outputs": [{"name": "", "type": "bool"}]},
+    {"type": "function", "name": "getSchedule", "stateMutability": "view",
+     "inputs": [{"name": "labId", "type": "bytes32"}, {"name": "role", "type": "bytes32"}],
+     "outputs": [{"name": "", "type": "tuple", "components": [
+         {"name": "active", "type": "bool"}, {"name": "daysMask", "type": "uint8"},
+         {"name": "openMinute", "type": "uint16"}, {"name": "closeMinute", "type": "uint16"}]}]},
     {"type": "function", "name": "deploymentSalt", "stateMutability": "view", "inputs": [],
      "outputs": [{"name": "", "type": "bytes32"}]},
     {"type": "function", "name": "TIMEZONE", "stateMutability": "view", "inputs": [],
@@ -40,6 +45,15 @@ class Deployment:
     address: str
     chain_id: int
     salt: str
+
+
+@dataclass(frozen=True)
+class Schedule:
+    active: bool
+    # bit 0 monday through bit 6 sunday, as in the contract
+    days_mask: int
+    open_minute: int
+    close_minute: int
 
 
 def load_deployment(path: Path) -> Deployment:
@@ -124,6 +138,15 @@ class ChainView:
         lab_key = Web3.keccak(text=lab_id)
         role_key = Web3.keccak(text=role)
         return self._call(self._read, "isWithinHours", lab_key, role_key, weekday, minute) is True
+
+    def schedule(self, lab_id: str, role: str) -> "Schedule":
+        """the stored hours for a lab and role, for display; the door itself decides with is_within_hours."""
+        raw = self._call(self._read, "getSchedule", Web3.keccak(text=lab_id), Web3.keccak(text=role))
+        try:
+            active, days, open_minute, close_minute = raw
+            return Schedule(bool(active), int(days), int(open_minute), int(close_minute))
+        except (TypeError, ValueError):
+            raise ChainUnavailable("the schedule read gave an unexpected answer") from None
 
     def confirm_unchanged(self) -> None:
         def check():

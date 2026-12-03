@@ -1192,3 +1192,227 @@ def test_the_activity_log_shows_a_row_with_no_saved_result_as_unknown(issuer_cli
     shown = next(r for r in issuer_client.get("/staff/attempts").json()["attempts"] if r["id"] == row.id)
     # the raw decision stays allow, the door state does not
     assert (shown["decision"], shown["outcome"], shown["door_opened"]) == ("allow", "unknown", None)
+
+
+# door status: live indicators for the demo page, read-only and public
+
+
+@pytest.fixture
+def door_status(door):
+    from app.door_status import RateLimiter, get_limiter
+
+    # a fresh limit per test, so earlier tests never use it up
+    limiter = RateLimiter(1000, 10.0)
+    app.dependency_overrides[get_limiter] = lambda: limiter
+    return door
+
+
+def ask_status(client, credentials, lab=LAB):
+    return client.post("/door/status", json={"lab_id": lab, "credentials": credentials})
+
+
+def set_hours(chain, lab, role, days, open_minute, close_minute):
+    w3, contract = chain["w3"], chain["contract"]
+    for admin in w3.eth.accounts[:2]:
+        send(w3, contract.functions.setSchedule(Web3.keccak(text=lab), Web3.keccak(text=role), days, open_minute, close_minute), admin)
+
+
+def count_rows(db_session):
+    from app.models import Challenge
+
+    return len(db_session.scalars(select(AccessAttempt)).all()), len(db_session.scalars(select(Challenge)).all())
+
+
+def test_door_status_reports_valid_credentials_the_lab_clock_and_todays_hours(door_status, chain, wallet_credentials):
+    response = ask_status(door_status, wallet_credentials)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [c["status"] for c in body["credentials"]] == ["valid", "valid", "valid"]
+    assert [c["credential_type"] for c in body["credentials"]] == ["enrollment", "safety_training", "lab_permission"]
+    # the backend's clock in chicago, wednesday 10:00 in winter
+    assert (body["now"], body["timezone"], body["weekday"]) == ("2027-01-06T10:00:00-06:00", "America/Chicago", "Wednesday")
+    assert body["permission"] == {"lab_id": LAB, "role": "student", "matches_lab": True}
+    assert body["hours"] == {"status": "within", "schedule": {
+        "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"], "open": "08:00", "close": "18:00", "open_today": True}}
+
+
+def test_door_status_answers_only_what_the_indicators_need(door_status, wallet_credentials):
+    body = ask_status(door_status, wallet_credentials).json()
+    assert set(body) == {"now", "timezone", "weekday", "lab_id", "as_of_block", "credentials", "permission", "hours"}
+    # no issuer, holder or student details come back
+    assert all(set(c) == {"credential_type", "status"} for c in body["credentials"])
+    assert "TEST-0001" not in json.dumps(body)
+
+
+def test_door_status_shows_a_confirmed_revocation_without_a_tap_and_writes_nothing(door_status, db_session, chain, wallet_credentials):
+    before = count_rows(db_session)
+    assert ask_status(door_status, wallet_credentials).json()["credentials"][1]["status"] == "valid"
+    send_revoke(chain, "safety", wallet_credentials[1]["credentialHash"])
+    body = ask_status(door_status, wallet_credentials).json()
+    assert [c["status"] for c in body["credentials"]] == ["valid", "revoked", "valid"]
+    # polling never makes challenges or attempt rows
+    assert count_rows(db_session) == before
+
+
+def test_door_status_labels_expired_not_yet_valid_inactive_and_invalid(door_status, chain, student):
+    now = int(NOW.timestamp())
+    documents = [
+        credential(chain, "enrollment", student.address, valid_from=now - 40 * DAY, valid_until=now - 1),
+        credential(chain, "safety", student.address, valid_from=now + DAY, valid_until=now + 2 * DAY),
+        credential(chain, "permission", student.address, signer=Account.create()),
+    ]
+    statuses = [c["status"] for c in ask_status(door_status, documents).json()["credentials"]]
+    assert statuses == ["expired", "not yet valid", "issuer inactive"]
+    old = credential(chain, "enrollment", student.address, domain=dict(chain["domain"], salt="0x" + "a5" * 32))
+    body = ask_status(door_status, [old]).json()
+    assert body["credentials"] == [{"credential_type": None, "status": "invalid"}]
+    assert body["permission"] is None and body["hours"]["status"] == "no permission"
+
+
+def test_door_status_is_outside_hours_after_closing_time(door_status, wallet_credentials):
+    # wednesday 20:00 in chicago, after the student hours end at 18:00
+    app.dependency_overrides[utc_now] = lambda: datetime(2027, 1, 7, 2, 0, tzinfo=UTC)
+    hours = ask_status(door_status, wallet_credentials).json()["hours"]
+    assert hours["status"] == "outside"
+    assert hours["schedule"]["open_today"] is True
+
+
+def test_door_status_reports_no_schedule_for_a_role_without_hours(door_status, chain, student):
+    documents = [credential(chain, "permission", student.address, accessRole="visitor")]
+    assert ask_status(door_status, documents).json()["hours"] == {"status": "no schedule", "schedule": None}
+
+
+def test_door_status_flags_a_permission_for_another_lab(door_status, wallet_credentials):
+    body = ask_status(door_status, wallet_credentials, lab="lab-202").json()
+    assert body["permission"] == {"lab_id": LAB, "role": "student", "matches_lab": False}
+
+
+def test_door_status_is_unavailable_when_the_chain_is_down(door_status, wallet_credentials):
+    def down():
+        raise ChainUnavailable("node stopped")
+
+    app.dependency_overrides[chain_opener] = lambda: down
+    response = ask_status(door_status, wallet_credentials)
+    assert response.status_code == 503
+    body = response.json()
+    # the clock still shows, but no credential or hours state is given
+    assert body["timezone"] == "America/Chicago" and "credentials" not in body and "hours" not in body
+
+
+def test_door_status_needs_no_staff_session_while_credential_status_does(door_status, wallet_credentials):
+    assert ask_status(door_status, wallet_credentials).status_code == 200
+    assert door_status.post("/credentials/status", json=wallet_credentials[0]).status_code == 401
+
+
+@pytest.mark.parametrize("body, reason", [
+    ({"lab_id": "Lab 101", "credentials": []}, "missing or invalid lab id"),
+    ({"credentials": []}, "missing or invalid lab id"),
+    ({"lab_id": LAB, "credentials": [{}, {}, {}, {}]}, "send at most three credentials"),
+    ({"lab_id": LAB, "credentials": "nope"}, "send at most three credentials"),
+    ([1, 2], "malformed request"),
+])
+def test_door_status_refuses_malformed_requests(door_status, body, reason):
+    response = door_status.post("/door/status", json=body)
+    assert (response.status_code, response.json()["detail"]) == (422, reason)
+
+
+def test_door_status_refuses_two_credentials_of_one_type(door_status, chain, student):
+    documents = [credential(chain, "enrollment", student.address), credential(chain, "enrollment", student.address)]
+    assert ask_status(door_status, documents).json()["detail"] == "at most one credential of each type"
+
+
+def test_door_status_refuses_an_oversized_body(door_status):
+    response = door_status.post("/door/status", content=b"{" + b" " * (64 * 1024) + b"}", headers={"content-type": "application/json"})
+    assert response.status_code == 413
+
+
+def test_door_status_limits_how_often_one_client_can_ask(door, wallet_credentials):
+    from app.door_status import RateLimiter, get_limiter
+
+    limiter = RateLimiter(2, 60.0)
+    app.dependency_overrides[get_limiter] = lambda: limiter
+    assert ask_status(door, wallet_credentials).status_code == 200
+    assert ask_status(door, wallet_credentials).status_code == 200
+    assert ask_status(door, wallet_credentials).status_code == 429
+
+
+def test_the_closed_demo_lab_denies_for_the_hours_reason(door_status, db_session, chain, student):
+    # like contracts/scripts/closed-lab.ts: open every day except today (wednesday) and tomorrow
+    set_hours(chain, "lab-closed-demo", "assistant", 0x7F & ~(1 << 2) & ~(1 << 3), 0, 1440)
+    documents = [
+        credential(chain, "enrollment", student.address),
+        credential(chain, "safety", student.address),
+        credential(chain, "permission", student.address, labId="lab-closed-demo", accessRole="assistant"),
+    ]
+    hours = ask_status(door_status, documents, lab="lab-closed-demo").json()["hours"]
+    assert (hours["status"], hours["schedule"]["open_today"]) == ("outside", False)
+    response, _ = tap(door_status, db_session, chain, student, documents, lab="lab-closed-demo")
+    assert_denied(response, "outside lab hours for the assistant role")
+    # the same credentials at an open time are allowed, so the denial is only the hours
+    app.dependency_overrides[utc_now] = lambda: datetime(2027, 1, 8, 16, 0, tzinfo=UTC)
+    allowed, _ = tap(door_status, db_session, chain, student, documents, lab="lab-closed-demo")
+    assert allowed.json()["decision"] == "allow", allowed.text
+
+
+# the always-open demo lab: the real chicago clock and the full checks, only the schedule is wide
+
+
+def open_lab_credentials(chain, student, lab="lab-open-demo"):
+    return [
+        credential(chain, "enrollment", student.address),
+        credential(chain, "safety", student.address),
+        credential(chain, "permission", student.address, labId=lab, accessRole="assistant"),
+    ]
+
+
+@pytest.mark.parametrize("moment, label", [
+    # sunday 2027-01-10 in chicago (utc minus 6 in winter)
+    (datetime(2027, 1, 10, 6, 0, tzinfo=UTC), "sunday 00:00, midnight"),
+    (datetime(2027, 1, 10, 9, 30, tzinfo=UTC), "sunday 03:30, at night"),
+    (datetime(2027, 1, 11, 5, 59, tzinfo=UTC), "sunday 23:59, the last minute"),
+    (datetime(2027, 1, 6, 6, 0, tzinfo=UTC), "wednesday 00:00"),
+])
+def test_the_open_demo_lab_allows_at_any_minute(door_status, db_session, chain, student, moment, label):
+    # the same schedule start.ps1 sets: every day, 0 to 1440 with the closing minute exclusive
+    set_hours(chain, "lab-open-demo", "assistant", 0x7F, 0, 1440)
+    app.dependency_overrides[utc_now] = lambda: moment
+    documents = open_lab_credentials(chain, student)
+    hours = ask_status(door_status, documents, lab="lab-open-demo").json()["hours"]
+    assert hours["status"] == "within", label
+    assert (hours["schedule"]["open"], hours["schedule"]["close"], len(hours["schedule"]["days"])) == ("00:00", "24:00", 7)
+    response, _ = tap(door_status, db_session, chain, student, documents, lab="lab-open-demo")
+    assert response.json()["decision"] == "allow", (label, response.text)
+
+
+def test_the_open_demo_lab_still_denies_revoked_training(door_status, db_session, chain, student):
+    set_hours(chain, "lab-open-demo", "assistant", 0x7F, 0, 1440)
+    app.dependency_overrides[utc_now] = lambda: datetime(2027, 1, 10, 9, 30, tzinfo=UTC)
+    documents = open_lab_credentials(chain, student)
+    send_revoke(chain, "safety", documents[1]["credentialHash"])
+    response, _ = tap(door_status, db_session, chain, student, documents, lab="lab-open-demo")
+    assert_denied(response, "safety training credential has been revoked")
+
+
+def test_the_open_demo_lab_refuses_a_permission_for_another_lab(door_status, db_session, chain, student):
+    set_hours(chain, "lab-open-demo", "assistant", 0x7F, 0, 1440)
+    documents = open_lab_credentials(chain, student, lab=LAB)
+    response, _ = tap(door_status, db_session, chain, student, documents, lab="lab-open-demo")
+    assert_denied(response, "lab permission is for another lab")
+
+
+def test_the_contract_refuses_hours_past_the_end_of_the_day(chain):
+    from web3.exceptions import ContractLogicError
+
+    w3, contract = chain["w3"], chain["contract"]
+    with pytest.raises(ContractLogicError):
+        contract.functions.setSchedule(Web3.keccak(text="lab-open-demo"), Web3.keccak(text="assistant"), 0x7F, 0, 1441).call({"from": w3.eth.accounts[0]})
+
+def test_closing_at_1439_would_leave_the_last_minute_closed(chain):
+    # why the open lab closes at 1440: the closing minute is exclusive
+    set_hours(chain, "lab-boundary", "assistant", 0x7F, 0, 1439)
+    set_hours(chain, "lab-open-demo", "assistant", 0x7F, 0, 1440)
+    view = ChainView(RPC, chain["deployment"])
+    assert view.is_within_hours("lab-boundary", "assistant", 6, 1438) is True
+    assert view.is_within_hours("lab-boundary", "assistant", 6, 1439) is False
+    assert view.is_within_hours("lab-open-demo", "assistant", 6, 1439) is True
+    assert view.is_within_hours("lab-open-demo", "assistant", 0, 0) is True

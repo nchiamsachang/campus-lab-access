@@ -54,6 +54,10 @@ try {
     Run $backendPy @($helpers, "make-recorder", $work)
     $env:RECORDER_ADDRESS_FILE = Join-Path $work "recorder-address.json"
     Run npm.cmd @("run", "register-recorder:local", "--silent")
+    Step "setting hours for lab-closed-demo, closed today and tomorrow, with two admin approvals"
+    Run npm.cmd @("run", "closed-lab:local", "--silent")
+    Step "setting hours for lab-open-demo, open every day and every minute, with two admin approvals"
+    Run npm.cmd @("run", "open-lab:local", "--silent")
   } finally { Pop-Location }
 
   Step "starting the backend on 127.0.0.1:8000"
@@ -67,11 +71,11 @@ try {
   Push-Location $frontend
   try {
     $env:LIVE_DEMO_DIR = $work
-    Step "frontend live test: tap with valid credentials (expect Unlocked), then the wrong lab (expect Access denied)"
+    Step "frontend live test: status valid, tap (expect Unlocked), wrong lab and closed lab (expect Access denied), open lab (expect Unlocked)"
     $env:LIVE_EXPECT_REVOKED = "0"; Run npx.cmd @("vitest", "run", "src/live.test.ts")
     Step "revoking the safety training credential with the issuer tool and waiting for confirmation"
     Run $issuerPy @($helpers, "revoke", $work)
-    Step "frontend live test: the next tap (expect Access denied, revoked)"
+    Step "frontend live test: status shows revoked before any tap, then the next taps at lab-101 and the open lab (expect Access denied, revoked)"
     $env:LIVE_EXPECT_REVOKED = "1"; Run npx.cmd @("vitest", "run", "src/live.test.ts")
     Step "creating a throwaway admin and issuer staff account"
     Run $backendPy @($helpers, "make-staff", $work)

@@ -32,6 +32,39 @@ function Add-Started([string]$name, $process) {
   Add-Content -Path $script:StateFile -Value (ConvertTo-Json -InputObject $entry -Compress) -Encoding utf8
 }
 
+function Get-CredentialFileNames([string]$dir) {
+  if (-not (Test-Path -LiteralPath $dir)) { return @() }
+  return @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object Name)
+}
+
+function New-IssuanceFolder([string]$parent, [string]$stamp, [string]$studentId) {
+  # new-item without -force fails on an existing folder, so a set is never mixed into an older one
+  for ($n = 1; $n -le 99; $n++) {
+    $name = if ($n -eq 1) { "${stamp}_$studentId" } else { "${stamp}_${studentId}_$n" }
+    try {
+      return (New-Item -ItemType Directory -Path (Join-Path $parent $name) -ErrorAction Stop).FullName
+    } catch [System.IO.IOException] {
+      continue
+    }
+  }
+  throw "could not find a free folder name for $stamp $studentId"
+}
+
+function Move-NewCredential([string]$dir, [string[]]$before, [string]$destination) {
+  # exactly one new file must have appeared, so another program's file is never taken by mistake
+  $new = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $before -notcontains $_.Name })
+  if ($new.Count -ne 1) { throw "expected one new credential file, found $($new.Count)" }
+  if (Test-Path -LiteralPath $destination) { throw "$destination already exists" }
+  Move-Item -LiteralPath $new[0].FullName -Destination $destination -ErrorAction Stop
+}
+
+function Rename-Incomplete([string]$folder) {
+  $target = "$folder" + "_INCOMPLETE"
+  if (Test-Path -LiteralPath $target) { return $folder }
+  Rename-Item -LiteralPath $folder -NewName (Split-Path $target -Leaf) -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $target) { return $target } else { return $folder }
+}
+
 function Test-StillOurs($entry) {
   # the same process id with the same start time, so a reused id is never mistaken for ours
   if (-not $entry.pid) { return $false }

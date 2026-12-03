@@ -65,17 +65,26 @@ describe.skipIf(!LIVE || !Number.isInteger(MARK))("live staff portal check throu
     if (result.kind !== "ok") throw new Error(`history failed: ${result.message}`);
     expect(result.value.chain_checked).toBe(true);
     const rows = ours(result.value.attempts);
-    // this run made one unlock, one wrong-lab denial and one denial after the revocation
-    expect(rows).toHaveLength(3);
+    // lab-101, wrong lab, closed lab, open lab, open lab with the lab-101 permission, then two after the revocation
+    expect(rows).toHaveLength(7);
     const unlocked = rows.filter((r) => r.outcome === "unlocked");
-    expect(unlocked).toHaveLength(1);
-    expect(unlocked[0]).toMatchObject({ decision: "allow", audit_status: "confirmed", verdict: "intact", door_opened: true, lab_id: "lab-101" });
     const denied = rows.filter((r) => r.outcome === "denied");
-    expect(denied).toHaveLength(2);
+    expect(unlocked.length + denied.length).toBe(7);
+    // the open lab unlocks at any hour
+    expect(unlocked.filter((r) => r.lab_id === "lab-open-demo")).toHaveLength(1);
+    const lab101 = unlocked.filter((r) => r.lab_id === "lab-101");
+    if (lab101.length === 1) {
+      expect(lab101[0]).toMatchObject({ decision: "allow", audit_status: "confirmed", verdict: "intact", door_opened: true });
+    } else {
+      // after 22:00 chicago or on a sunday the lab-101 tap is denied for its hours instead
+      expect(lab101).toHaveLength(0);
+      expect(denied.some((r) => r.lab_id === "lab-101" && r.reason === "outside lab hours for the assistant role")).toBe(true);
+    }
+    expect(denied.some((r) => r.lab_id === "lab-closed-demo" && r.reason === "outside lab hours for the assistant role")).toBe(true);
     for (const row of denied) expect(row).toMatchObject({ decision: "deny", door_opened: false });
     expect(denied.some((r) => r.reason.includes("has been revoked"))).toBe(true);
 
-    const single = await as(issuerJar, () => fetchAuditCheck(unlocked[0].id, BASE));
+    const single = await as(issuerJar, () => fetchAuditCheck(rows[0].id, BASE));
     expect(single).toEqual({ kind: "forbidden", message: "admins only" });
     const sweep = await as(issuerJar, () => fetchWithJar(`${BASE}/admin/audit`));
     expect(sweep.status).toBe(403);
@@ -87,12 +96,13 @@ describe.skipIf(!LIVE || !Number.isInteger(MARK))("live staff portal check throu
     const history = await as(adminJar, () => fetchAttempts(200, BASE));
     if (history.kind !== "ok") throw new Error(`history failed: ${history.message}`);
     const rows = ours(history.value.attempts);
-    const unlockedId = rows.find((r) => r.outcome === "unlocked")!.id;
+    const unlockedRow = rows.find((r) => r.outcome === "unlocked");
     const deniedId = rows.find((r) => r.outcome === "denied")!.id;
 
-    const check = await as(adminJar, () => fetchAuditCheck(unlockedId, BASE));
+    const check = await as(adminJar, () => fetchAuditCheck(unlockedRow?.id ?? deniedId, BASE));
     if (check.kind !== "ok") throw new Error(`audit check failed: ${check.message}`);
-    expect(check.value).toMatchObject({ verdict: "intact", outcome: "unlocked", door_opened: true, audit_status: "confirmed", note: null });
+    expect(check.value).toMatchObject({ verdict: "intact", audit_status: "confirmed", note: null });
+    if (unlockedRow) expect(check.value).toMatchObject({ outcome: "unlocked", door_opened: true });
     expect(check.value.on_chain_hash).toBe(check.value.stored_hash);
     expect(check.value.recomputed_hash).toBe(check.value.stored_hash);
 

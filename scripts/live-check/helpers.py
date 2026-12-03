@@ -143,12 +143,20 @@ def issue(work: Path) -> None:
         (["issue", "enrollment", "--department", "Computer Science"], "department"),
         (["issue", "safety-training", "--training", "general-lab-safety"], "safety_office"),
         (["issue", "lab-permission", "--lab", "lab-101", "--role", "assistant"], "faculty_sponsor"),
+        # a second permission for the fictional lab that closed-lab.ts keeps closed today
+        (["issue", "lab-permission", "--lab", "lab-closed-demo", "--role", "assistant"], "faculty_sponsor"),
+        # and one for the fictional lab that open-lab.ts keeps open every minute
+        (["issue", "lab-permission", "--lab", "lab-open-demo", "--role", "assistant"], "faculty_sponsor"),
     ]:
         getpass.getpass = lambda prompt="", n=name: passwords[n]
         if cli.main(args[:2] + ["--holder", student.address, "--student-id", "TEST-0001", "--days", "30"] + args[2:]) != 0:
             raise SystemExit(f"could not issue {args[1]}")
     for f in (work / "credentials").iterdir():
-        shutil.copy(f, work / (f.name.split("-")[0] + ".json"))
+        name = f.name.split("-")[0]
+        if name == "lab_permission":
+            lab = json.loads(f.read_text(encoding="utf-8"))["message"]["labId"]
+            name = {"lab-closed-demo": "closed_permission", "lab-open-demo": "open_permission"}.get(lab, name)
+        shutil.copy(f, work / (name + ".json"))
 
 
 def revoke(work: Path) -> None:

@@ -1,5 +1,5 @@
 import { API_BASE } from "./config";
-import type { Deployment, StudentWallet } from "./wallet";
+import type { Credential, Deployment, StudentWallet } from "./wallet";
 
 export interface TapResult {
   decision: "allow" | "deny";
@@ -195,6 +195,70 @@ export const fetchAttempts = (limit = 50, base = API_BASE) =>
 
 export const fetchAuditCheck = (attemptId: number, base = API_BASE) =>
   staffCall(`/admin/audit/${attemptId}`, undefined, parseAuditCheck, base, { forbidden: "admins only", notFound: "no such attempt" });
+
+export type CredentialState = "valid" | "revoked" | "expired" | "not yet valid" | "issuer inactive" | "invalid";
+export type HoursState = "within" | "outside" | "no schedule" | "no permission";
+
+export interface LabClock {
+  now: string;
+  timezone: string;
+  weekday: string;
+}
+
+export interface DoorStatus extends LabClock {
+  lab_id: string;
+  credentials: CredentialState[];
+  permission: { lab_id: string; role: string; matches_lab: boolean } | null;
+  hours: { status: HoursState; schedule: { days: string[]; open: string; close: string; open_today: boolean } | null };
+}
+
+export type DoorStatusResult = { kind: "ok"; value: DoorStatus } | { kind: "unavailable"; message: string; clock: LabClock | null };
+
+const CREDENTIAL_STATES: readonly string[] = ["valid", "revoked", "expired", "not yet valid", "issuer inactive", "invalid"];
+const HOURS_STATES: readonly string[] = ["within", "outside", "no schedule", "no permission"];
+
+function parseClock(body: any): LabClock | null {
+  return body && text(body.now) && text(body.timezone) && text(body.weekday) ? { now: body.now, timezone: body.timezone, weekday: body.weekday } : null;
+}
+
+function parseDoorStatus(body: any, sent: number): DoorStatus | null {
+  const clock = parseClock(body);
+  if (!clock || !text(body.lab_id) || !Array.isArray(body.credentials) || body.credentials.length !== sent) return null;
+  const states = body.credentials.map((c: any) => (c && CREDENTIAL_STATES.includes(c.status) ? (c.status as CredentialState) : null));
+  if (states.some((s: CredentialState | null) => s === null)) return null;
+  const p = body.permission;
+  if (p !== null && !(p && text(p.lab_id) && text(p.role) && typeof p.matches_lab === "boolean")) return null;
+  const h = body.hours;
+  if (!h || !HOURS_STATES.includes(h.status)) return null;
+  const s = h.schedule;
+  if (s !== null && !(s && Array.isArray(s.days) && s.days.every(text) && text(s.open) && text(s.close) && typeof s.open_today === "boolean")) return null;
+  // a within-hours answer must come with the schedule it was read from
+  if (h.status === "within" && s === null) return null;
+  return {
+    ...clock,
+    lab_id: body.lab_id,
+    credentials: states,
+    permission: p === null ? null : { lab_id: p.lab_id, role: p.role, matches_lab: p.matches_lab },
+    hours: { status: h.status, schedule: s === null ? null : { days: s.days, open: s.open, close: s.close, open_today: s.open_today } },
+  };
+}
+
+/** read-only status for the door page: never makes a challenge, an attempt or a transaction. */
+export async function fetchDoorStatus(labId: string, credentials: Credential[], base = API_BASE): Promise<DoorStatusResult> {
+  let answer: Awaited<ReturnType<typeof call>>;
+  try {
+    answer = await call(base, "/door/status", { method: "POST", body: JSON.stringify({ lab_id: labId, credentials }) });
+  } catch (error) {
+    return { kind: "unavailable", message: (error as Error).message, clock: null };
+  }
+  const { ok, status, body } = answer;
+  if (!ok) {
+    const message = typeof body?.detail === "string" ? body.detail : `the backend answered ${status}`;
+    return { kind: "unavailable", message, clock: parseClock(body) };
+  }
+  const value = parseDoorStatus(body, credentials.length);
+  return value ? { kind: "ok", value } : { kind: "unavailable", message: "the backend gave no usable status", clock: null };
+}
 
 /** one simulated bearcard tap: a fresh challenge, the wallet's signature, then the access check. */
 export async function tap(wallet: StudentWallet, labId: string, deployment: Deployment, base = API_BASE): Promise<TapResult> {

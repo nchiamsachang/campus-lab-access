@@ -37,11 +37,13 @@ describe("view switch", () => {
     render(<Root />);
     expect(view("door").hidden).toBe(false);
     expect(view("staff").hidden).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Staff portal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Staff Portal" }));
     expect(view("door").hidden).toBe(true);
     expect(view("staff").hidden).toBe(false);
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Door demo" }));
+    expect(screen.getByRole("button", { name: "Staff Portal" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Door Demo" }).getAttribute("aria-current")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Door Demo" }));
     expect(view("door").hidden).toBe(false);
     expect(view("staff").hidden).toBe(true);
   });
@@ -50,18 +52,18 @@ describe("view switch", () => {
     stubBackend(false);
     render(<Root />);
     const before = screen.getByLabelText("wallet address").textContent;
-    expect(before).toMatch(/^Wallet 0x[0-9a-fA-F]{40}$/);
-    fireEvent.click(screen.getByRole("button", { name: "Staff portal" }));
-    fireEvent.click(screen.getByRole("button", { name: "Door demo" }));
+    expect(before).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    fireEvent.click(screen.getByRole("button", { name: "Staff Portal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Door Demo" }));
     expect(screen.getByLabelText("wallet address").textContent).toBe(before);
   });
 
   it("keeps staff data off the door view", async () => {
     stubBackend(true);
     render(<Root />);
-    fireEvent.click(screen.getByRole("button", { name: "Staff portal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Staff Portal" }));
     expect(await screen.findByText("log_ivy")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Door demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Door Demo" }));
     // the staff screen is hidden, and the door screen shows none of its data
     expect(view("staff").hidden).toBe(true);
     expect(view("door").textContent).not.toContain("log_ivy");
@@ -71,10 +73,10 @@ describe("view switch", () => {
   it("keeps staff signed in across a switch and says so next to Sign out", async () => {
     stubBackend(true);
     render(<Root />);
-    fireEvent.click(screen.getByRole("button", { name: "Staff portal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Staff Portal" }));
     expect(await screen.findByText(/does not sign you out/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Door demo" }));
-    fireEvent.click(screen.getByRole("button", { name: "Staff portal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Door Demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Staff Portal" }));
     expect(screen.getByText("log_ivy")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   });

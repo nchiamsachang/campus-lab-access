@@ -101,6 +101,10 @@ try {
     Invoke-Checked "registering the issuers" @("run", "register-issuers:local", "--silent")
     Step "registering the recorder key (two admin approvals) and funding it"
     Invoke-Checked "registering the recorder" @("run", "register-recorder:local", "--silent")
+    Step "setting hours for the fictional lab-closed-demo, closed today and tomorrow (two admin approvals)"
+    Invoke-Checked "setting the closed demo lab" @("run", "closed-lab:local", "--silent")
+    Step "setting hours for the fictional lab-open-demo, open every day and every minute (two admin approvals)"
+    Invoke-Checked "setting the open demo lab" @("run", "open-lab:local", "--silent")
   } finally { Pop-Location }
 
   Step "starting the backend (window: Campus Lab backend)"

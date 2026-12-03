@@ -465,6 +465,68 @@ describe("audit check", () => {
     expect(screen.getByText(/whole number above zero/)).toBeTruthy();
   });
 
+  it("shows the attempt id and chicago time, and checks the exact row an admin picks", async () => {
+    const calls = asRole(ADMIN, {
+      "GET /staff/attempts": () => log([row(5, "unlocked", true), row(6, "denied", false, { decision: "deny", student_id: "TEST-0002", lab_id: "lab-202" })]),
+      "GET /admin/audit/6": () => json(200, { ...CHECK, attempt_id: 6, outcome: "denied", door_opened: false }),
+    });
+    render(<StaffPortal />);
+    await screen.findByText("reason number 5");
+    expect(screen.getByText("Time (America/Chicago)")).toBeTruthy();
+    // 17:06 utc in january is 11:06 in chicago
+    expect(screen.getByText("2027-01-06 11:06:00")).toBeTruthy();
+    expect(screen.getByText("#6")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check audit for attempt 6" }));
+    const shown = within(await screen.findByLabelText("audit check result"));
+    expect(shown.getByText("#6")).toBeTruthy();
+    // the row's context stays beside the hashes
+    expect(shown.getByText("TEST-0002")).toBeTruthy();
+    expect(shown.getByText("lab-202")).toBeTruthy();
+    expect(shown.getByText("2027-01-06 11:06:00")).toBeTruthy();
+    expect(shown.getByText("Denied")).toBeTruthy();
+    expect(shown.getAllByText("0x" + "11".repeat(32))).toHaveLength(3);
+    expect(within(screen.getByRole("table")).getByText("#6").closest("tr")!.getAttribute("aria-selected")).toBe("true");
+    expect(calls.filter((c) => c.key.startsWith("GET /admin/audit/")).map((c) => c.key)).toEqual(["GET /admin/audit/6"]);
+  });
+
+  it("gives an issuer no audit action on the rows", async () => {
+    asRole(ISSUER, { "GET /staff/attempts": () => log([row(5, "unlocked", true)]) });
+    render(<StaffPortal />);
+    await screen.findByText("reason number 5");
+    expect(screen.getByText("#5")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Check audit/ })).toBeNull();
+    expect(screen.queryByText("Audit")).toBeNull();
+  });
+
+  it("shows only the last picked row when two checks overlap", async () => {
+    let releaseFirst: (r: Response) => void = () => {};
+    asRole(ADMIN, {
+      "GET /staff/attempts": () => log([row(5, "unlocked", true), row(6, "denied", false, { decision: "deny" })]),
+      "GET /admin/audit/5": () => new Promise<Response>((resolve) => { releaseFirst = resolve; }),
+      "GET /admin/audit/6": () => json(200, { ...CHECK, attempt_id: 6, outcome: "denied", door_opened: false }),
+    });
+    render(<StaffPortal />);
+    await screen.findByText("reason number 5");
+    fireEvent.click(screen.getByRole("button", { name: "Check audit for attempt 5" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check audit for attempt 6" }));
+    const shown = within(await screen.findByLabelText("audit check result"));
+    expect(shown.getByText("#6")).toBeTruthy();
+    await act(async () => { releaseFirst(json(200, CHECK)); });
+    expect(within(screen.getByLabelText("audit check result")).getByText("#6")).toBeTruthy();
+    expect(within(screen.getByLabelText("audit check result")).queryByText("Unlocked")).toBeNull();
+  });
+
+  it("never shows an answer about a different attempt than the one picked", async () => {
+    asRole(ADMIN, {
+      "GET /staff/attempts": () => log([row(6, "denied", false, { decision: "deny" })]),
+      "GET /admin/audit/6": () => json(200, CHECK),
+    });
+    render(<StaffPortal />);
+    await screen.findByText("reason number 6");
+    fireEvent.click(screen.getByRole("button", { name: "Check audit for attempt 6" }));
+    expect(await screen.findByText(/answered about a different attempt/)).toBeTruthy();
+    expect(screen.queryByLabelText("audit check result")).toBeNull();
+  });
   it("returns to sign-in on a 401", async () => {
     asRole(ADMIN, { "GET /admin/audit/5": () => json(401, { detail: "not signed in" }) });
     render(<StaffPortal />);

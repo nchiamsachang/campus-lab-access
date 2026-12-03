@@ -216,6 +216,19 @@ credential on-chain, wait for confirmation, then deny the next simulated tap.
   open until the screens are checked by eye in a real browser.
 - [ ] 10c. Credential status screen for staff.
   Verify: it works against the local backend and chain for staff only.
+- [ ] 10d. Demo polish asked for on 2026-12-02: live credential status on the door screen
+  (public read-only `POST /door/status`), the backend's Chicago time and today's on-chain
+  hours, the fictional `lab-closed-demo` for an hours denial, one folder per issuance in
+  `issue.ps1`, and Check audit on each staff history row.
+  Verify: a confirmed revocation shows without a tap; polling keeps the wallet, credentials
+  and last tap result; a chain failure clears green; stale answers are dropped; the closed
+  lab denies for the hours; issuance folders stay separate; row audits respect roles.
+  Progress 2026-12-02: 200 backend and 88 frontend tests, typecheck, build and the live
+  check pass. Left open until checked by eye in a real browser and with a real `issue.ps1` run.
+  Same day: the screens were restyled as a UCA-inspired portal (presentation only) and
+  `issue.ps1` no longer opens Explorer; 91 frontend tests, typecheck and build pass.
+  Added the fictional `lab-open-demo` (open every minute, two-admin approval at start)
+  as the default lab, and removed the on-screen explainer.
 - [ ] 11. Main demo end to end.
   Verify: allow with valid credentials, revoke training on-chain, wait for
   confirmation, deny the next tap, with matching database rows and confirmed audit hashes.
@@ -225,8 +238,8 @@ Ideas that came up mid-build. Not started until moved into Steps.
 - Limit repeated failed logins per username.
 - Set the Secure flag on the session cookie if the demo is ever served over HTTPS.
 - Limit how often a door station can request challenges, and clear out old used or expired ones.
-- Real BearCard tap with a card reader, only with UCA approval.
-- Student wallet on a phone, started by an NFC sticker or QR code at the door.
+- Students use their own Bear ID in our wallet app, only with UCA approval.
+- A QR code at the lab opens a booking website, like booking a library room. It does not open the door or start the wallet.
 - A physical lock or relay driven by the door result.
 - Fresh-machine setup: a checked setup script or README section, tried on a clean computer. Not needed while the demo runs on Nathan's laptop.
 

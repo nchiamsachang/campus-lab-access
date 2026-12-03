@@ -20,21 +20,11 @@ def _unknown(reason: str) -> JSONResponse:
     return JSONResponse(status_code=503, content={"status": "unknown", "reason": reason})
 
 
-@router.post("/credentials/status")
-def credential_status(
-    document: dict = Body(...),
-    _staff: StaffAccount = Depends(current_staff),
-    now: datetime = Depends(utc_now),
-    open_chain: Callable[[], ChainView] = Depends(chain_opener),
-):
-    """a credential's state as of the latest confirmed block, for the issuer and admin portal.
+def evaluate(view: ChainView, document: dict, now: datetime) -> dict:
+    """one credential's state at the view's pinned block, shared by the staff and door status routes.
 
-    a revocation that is sent but not yet mined is not in any block, so it shows only once confirmed.
+    raises ChainUnavailable when the chain cannot answer; callers then report the state as unknown.
     """
-    try:
-        view = open_chain()
-    except ChainUnavailable:
-        return _unknown("chain unavailable")
     domain = make_domain(view.deployment.chain_id, view.deployment.address, view.deployment.salt)
     try:
         issuer = verify_signature(document, expected_domain=domain)
@@ -43,12 +33,8 @@ def credential_status(
 
     kind = document["primaryType"]
     message = document["message"]
-    try:
-        issuer_active = view.is_authorized_issuer(issuer, TYPE_IDS[kind])
-        revoked = view.is_revoked(issuer, document["credentialHash"])
-        view.confirm_unchanged()
-    except ChainUnavailable:
-        return _unknown("chain unavailable")
+    issuer_active = view.is_authorized_issuer(issuer, TYPE_IDS[kind])
+    revoked = view.is_revoked(issuer, document["credentialHash"])
 
     timestamp = int(now.timestamp())
     if revoked:
@@ -69,5 +55,27 @@ def credential_status(
         "revoked": revoked,
         "valid_from": message["validFrom"],
         "valid_until": message["validUntil"],
-        "as_of_block": view.block,
     }
+
+
+@router.post("/credentials/status")
+def credential_status(
+    document: dict = Body(...),
+    _staff: StaffAccount = Depends(current_staff),
+    now: datetime = Depends(utc_now),
+    open_chain: Callable[[], ChainView] = Depends(chain_opener),
+):
+    """a credential's state as of the latest confirmed block, for the issuer and admin portal.
+
+    a revocation that is sent but not yet mined is not in any block, so it shows only once confirmed.
+    """
+    try:
+        view = open_chain()
+        result = evaluate(view, document, now)
+        if result["status"] != "invalid":
+            view.confirm_unchanged()
+    except ChainUnavailable:
+        return _unknown("chain unavailable")
+    if result["status"] == "invalid":
+        return result
+    return {**result, "as_of_block": view.block}

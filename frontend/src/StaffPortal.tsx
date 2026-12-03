@@ -24,6 +24,19 @@ export const OUTCOME_LABELS: Record<Outcome, string> = {
 const doorText = (opened: boolean | null) => (opened === null ? "not known" : opened ? "opened" : "stayed locked");
 const orDash = (value: string | null) => value ?? "-";
 
+const CHICAGO = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+// the backend sends an exact instant; it is only shown in chicago time, never used to decide anything
+export function chicagoTime(iso: string): string {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return iso;
+  const parts = Object.fromEntries(CHICAGO.formatToParts(instant).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
 type Phase = "loading" | "signed-out" | "signed-in";
 
 export default function StaffPortal() {
@@ -42,8 +55,10 @@ export default function StaffPortal() {
   const session = useRef(0);
   const refreshNumber = useRef(0);
   const checkNumber = useRef(0);
+  const [selected, setSelected] = useState<number | null>(null);
 
   const clearStaffData = useCallback(() => {
+    setSelected(null);
     setStaff(null);
     setLog(null);
     setLogMessage(null);
@@ -131,20 +146,32 @@ export default function StaffPortal() {
 
   async function checkAttempt(event: FormEvent) {
     event.preventDefault();
-    setAudit(null);
-    // a new submit, even an invalid one, drops any check still in flight
-    const number = ++checkNumber.current;
     const trimmed = attemptId.trim();
     const id = Number(trimmed);
     if (!/^[1-9]\d*$/.test(trimmed) || !Number.isSafeInteger(id)) {
+      // an invalid submit also drops any check still in flight
+      checkNumber.current += 1;
+      setAudit(null);
+      setSelected(null);
       setAuditMessage("Enter the attempt number as a whole number above zero.");
       return;
     }
+    await runCheck(id);
+  }
+
+  async function runCheck(id: number) {
+    setAudit(null);
+    setSelected(id);
+    setAttemptId(String(id));
+    const number = ++checkNumber.current;
     setAuditMessage(null);
     const mine = session.current;
     const result = await fetchAuditCheck(id);
     if (mine !== session.current || number !== checkNumber.current) return;
-    if (result.kind === "ok") {
+    if (result.kind === "ok" && result.value.attempt_id !== id) {
+      // an answer about another attempt is never shown as this one
+      setAuditMessage("The backend answered about a different attempt, nothing is shown.");
+    } else if (result.kind === "ok") {
       setAudit(result.value);
     } else if (result.kind === "signed-out") {
       endSession("Your session ended, sign in again.");
@@ -153,19 +180,19 @@ export default function StaffPortal() {
     }
   }
 
+  const isAdmin = staff?.role === "admin";
+  const checkedRow = audit && log ? log.attempts.find((a) => a.id === audit.attempt_id) ?? null : null;
+
   if (phase === "loading") {
-    return <main className="layout"><p className="notice" role="status">Checking for a staff session...</p></main>;
+    return <main className="page"><p className="notice" role="status">Checking for a staff session...</p></main>;
   }
 
   if (phase === "signed-out" || staff === null) {
     return (
-      <main className="layout">
-        <header>
-          <h1>Staff portal</h1>
-          <p className="sub">Sign in with a staff account to see the access history</p>
-        </header>
-        <section className="panel">
-          <h2>Staff sign-in</h2>
+      <main className="page">
+        <section className="panel signin" aria-labelledby="signin-heading">
+          <h2 id="signin-heading">Staff sign-in</h2>
+          <p className="hint">Sign in with a staff account to see the access history.</p>
           <form className="stack" onSubmit={signIn}>
             <label>
               Username
@@ -184,19 +211,20 @@ export default function StaffPortal() {
   }
 
   return (
-    <main className="layout">
-      <header>
-        <h1>Staff portal</h1>
-        <p className="sub">
+    <main className="page">
+      <div className="staff-bar">
+        <p>
           Signed in as <strong>{staff.username}</strong>, role {staff.role}
         </p>
         <button type="button" className="secondary" onClick={signOut}>Sign out</button>
-        <p className="sub">Switching to the door demo does not sign you out. Press Sign out when you are done.</p>
-      </header>
+        <p className="hint">Switching to the door demo does not sign you out. Press Sign out when you are done.</p>
+      </div>
 
-      <section className="panel wide">
-        <h2>Access history</h2>
-        <button type="button" className="secondary" onClick={() => void refresh()}>Refresh</button>
+      <section className="panel" aria-labelledby="history-heading">
+        <div className="panel-head">
+          <h2 id="history-heading">Access history</h2>
+          <button type="button" className="secondary small" onClick={() => void refresh()}>Refresh</button>
+        </div>
         {log && !log.chain_checked && (
           <p className="banner" role="alert">
             The chain could not be read, so no unlock below is verified.
@@ -209,22 +237,31 @@ export default function StaffPortal() {
             <table>
               <thead>
                 <tr>
-                  <th>Time</th><th>Lab</th><th>Test ID</th><th>Wallet</th><th>Reason</th>
-                  <th>Audit status</th><th>Verdict</th><th>Outcome</th><th>Door</th>
+                  <th>Attempt ID</th><th>Time (America/Chicago)</th><th>Test ID</th><th>Lab</th>
+                  <th>Saved outcome</th><th>Door</th><th>Audit status</th><th>Verdict</th><th>Reason</th><th>Wallet</th>
+                  {isAdmin && <th>Audit</th>}
                 </tr>
               </thead>
               <tbody>
                 {log.attempts.map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.attempted_at}</td>
-                    <td>{orDash(a.lab_id)}</td>
-                    <td>{orDash(a.student_id)}</td>
-                    <td className="mono">{orDash(a.wallet)}</td>
-                    <td>{a.reason}</td>
-                    <td>{a.audit_status}</td>
-                    <td>{a.verdict}</td>
+                  <tr key={a.id} className={selected === a.id ? "selected" : undefined} aria-selected={selected === a.id}>
+                    <td>#{a.id}</td>
+                    <td className="nowrap">{chicagoTime(a.attempted_at)}</td>
+                    <td className="nowrap">{orDash(a.student_id)}</td>
+                    <td className="nowrap">{orDash(a.lab_id)}</td>
                     <td className={`outcome ${a.outcome}`}>{OUTCOME_LABELS[a.outcome]}</td>
                     <td>{doorText(a.door_opened)}</td>
+                    <td>{a.audit_status}</td>
+                    <td>{a.verdict}</td>
+                    <td className="reason-cell">{a.reason}</td>
+                    <td className="mono" title={a.wallet ?? undefined}>{a.wallet ? `${a.wallet.slice(0, 6)}…${a.wallet.slice(-4)}` : "-"}</td>
+                    {isAdmin && (
+                      <td>
+                        <button type="button" className="secondary small" aria-label={`Check audit for attempt ${a.id}`} onClick={() => void runCheck(a.id)}>
+                          Check audit
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -233,10 +270,11 @@ export default function StaffPortal() {
         )}
       </section>
 
-      {staff.role === "admin" && (
-        <section className="panel">
-          <h2>Audit check</h2>
-          <form className="stack" onSubmit={checkAttempt}>
+      {isAdmin && (
+        <section className="panel" aria-labelledby="audit-heading">
+          <h2 id="audit-heading">Audit check</h2>
+          <p className="hint">Press Check audit on a row above, or enter an attempt number.</p>
+          <form className="inline-form" onSubmit={checkAttempt}>
             <label>
               Attempt number
               <input type="text" inputMode="numeric" value={attemptId} onChange={(e) => setAttemptId(e.target.value)} />
@@ -247,6 +285,15 @@ export default function StaffPortal() {
           {audit && (
             <dl className="details" aria-label="audit check result">
               <dt>Attempt</dt><dd>#{audit.attempt_id}</dd>
+              {checkedRow ? (
+                <>
+                  <dt>Time (America/Chicago)</dt><dd>{chicagoTime(checkedRow.attempted_at)}</dd>
+                  <dt>Test ID</dt><dd>{orDash(checkedRow.student_id)}</dd>
+                  <dt>Lab</dt><dd>{orDash(checkedRow.lab_id)}</dd>
+                </>
+              ) : (
+                <><dt>Context</dt><dd>not in the loaded history</dd></>
+              )}
               <dt>Verdict</dt><dd>{audit.verdict}</dd>
               <dt>Audit status</dt><dd>{audit.audit_status}</dd>
               <dt>Outcome</dt><dd>{OUTCOME_LABELS[audit.outcome]}</dd>
@@ -256,6 +303,9 @@ export default function StaffPortal() {
               <dt>Stored hash</dt><dd className="mono">{orDash(audit.stored_hash)}</dd>
               <dt>On-chain hash</dt><dd className="mono">{orDash(audit.on_chain_hash)}</dd>
             </dl>
+          )}
+          {audit && (
+            <p className="hint">The hash covers the attempt, its checks and its decision. The saved door result is stored beside it and is not itself hash-protected; the check only flags it when it contradicts the hashed fields.</p>
           )}
         </section>
       )}

@@ -9,7 +9,9 @@
     "node": "hardhat node",
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "register-issuers:local": "hardhat run scripts/register-issuers.ts --network localhost",
-    "register-recorder:local": "hardhat run scripts/register-recorder.ts --network localhost"
+    "register-recorder:local": "hardhat run scripts/register-recorder.ts --network localhost",
+    "closed-lab:local": "hardhat run scripts/closed-lab.ts --network localhost",
+    "open-lab:local": "hardhat run scripts/open-lab.ts --network localhost"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ethers": "4.2.2",

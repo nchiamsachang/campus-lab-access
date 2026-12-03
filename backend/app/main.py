@@ -12,6 +12,7 @@ from app.audit_admin import router as audit_admin_router
 from app.auth import router as auth_router
 from app.challenges import router as challenges_router
 from app.credential_status import router as credential_status_router
+from app.door_status import router as door_status_router
 from app.config import get_settings
 from app.private_files import FileProtectionError, access_principals, current_windows_user
 
@@ -60,6 +61,7 @@ app.include_router(challenges_router)
 app.include_router(access_router)
 app.include_router(audit_admin_router)
 app.include_router(credential_status_router)
+app.include_router(door_status_router)
 
 
 @app.exception_handler(SQLAlchemyError)
